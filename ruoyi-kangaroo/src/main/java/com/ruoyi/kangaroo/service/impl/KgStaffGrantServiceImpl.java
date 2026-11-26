@@ -112,6 +112,7 @@ public class KgStaffGrantServiceImpl implements IKgStaffGrantService
         {
             cityLeads.expand(appUserId, views);
         }
+        if (cityGrants != null) cityGrants.expandRecruitment(appUserId, views);
         return views;
     }
 

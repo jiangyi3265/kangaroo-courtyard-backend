@@ -153,7 +153,7 @@ public class KgStayOrderService implements KgPayListener
                     p("u", userId, "k", "idem:" + idem));
             if (dup != null)
             {
-                return orderResult(dup);
+                return recoveredOrder(dup);
             }
             // 上面的判重挡不住"同一次提交并发到达"（双击、网络重试）：两边都查不到，都会占房下单。
             // 占幂等键把它们串行化：后到的一方等先到的事务结束，再用加锁读取回先到那张单。
@@ -163,7 +163,7 @@ public class KgStayOrderService implements KgPayListener
                         p("u", userId, "k", "idem:" + idem));
                 if (first != null)
                 {
-                    return orderResult(first);
+                    return recoveredOrder(first);
                 }
                 throw new ServiceException("这笔订单正在提交，请稍后在「我的订单」查看", 409);
             }
@@ -285,6 +285,13 @@ public class KgStayOrderService implements KgPayListener
         db.update("update kg_stay_order set pay_no = :n where order_id = :id", p("n", po.get("payNo"), "id", orderId));
         activitySelections.record(orderId, userId, str(stay.get("city")), checkIn, checkOut, body.get("selectedActivityIds"));
         return orderResult(db.one("select order_no, status, pay_fen, expire_time, pay_no from kg_stay_order where order_id = :id", p("id", orderId)));
+    }
+
+    private static Map<String, Object> recoveredOrder(Map<String, Object> existing)
+    {
+        Map<String, Object> result = orderResult(existing);
+        result.put("recoveredOrder", true);
+        return result;
     }
 
     private static Map<String, Object> orderResult(Map<String, Object> o)

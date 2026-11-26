@@ -73,6 +73,27 @@ class KgPrivateFeatureDatabaseTest {
         assertEquals(423,assertThrows(ServiceException.class,()->hub.joinTeam(99409L,1L,true)).getCode());
         assertEquals(false,hub.joinTeam(99409L,1L,false).get("joined"));
     }
+    @Test void hiddenJobCanCommitTheOptOutWithoutAffectingRegistrationOrOtherMembers() {
+        enabled(true);
+        long jobId = db.insert("kg_job",p("store_id",1L,"job_type","volunteer","title","隔离同行岗位","city","平潭","status","closed"));
+        long app = db.insert("kg_application",p("app_no",UUID.randomUUID().toString().replace("-",""),"app_user_id",99409L,
+                "store_id",1L,"job_id",jobId,"real_name","测试人","phone","13800000000","status","onboarded"));
+        db.insert("kg_team_member",p("job_id",jobId,"app_user_id",99409L,"app_id",app,"visible","1"));
+        db.insert("kg_team_member",p("job_id",jobId,"app_user_id",99410L,"visible","1"));
+        com.ruoyi.kangaroo.ext.user.KgUserHubService hub = new com.ruoyi.kangaroo.ext.user.KgUserHubService();
+        ReflectionTestUtils.setField(hub,"db",db);
+        com.ruoyi.kangaroo.mapper.KgJobMapper mapper = org.mockito.Mockito.mock(com.ruoyi.kangaroo.mapper.KgJobMapper.class);
+        com.ruoyi.kangaroo.domain.KgJob job = new com.ruoyi.kangaroo.domain.KgJob();
+        job.setStatus("closed");
+        org.mockito.Mockito.when(mapper.selectKgJobByJobId(jobId)).thenReturn(job);
+        ReflectionTestUtils.setField(hub,"jobMapper",mapper);
+        org.springframework.transaction.support.TransactionTemplate transaction = new org.springframework.transaction.support.TransactionTemplate(
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
+        for (int i=0;i<2;i++) assertEquals(p("joined",false),transaction.execute(s -> hub.joinTeam(99409L,jobId,false)));
+        assertEquals(1,db.count("select count(*) from kg_team_member where job_id=:j and app_user_id=99409 and app_id=:a and visible='0'",p("j",jobId,"a",app)));
+        assertEquals(1,db.count("select count(*) from kg_team_member where job_id=:j and app_user_id=99410 and visible='1'",p("j",jobId)));
+        assertEquals("onboarded",db.one("select status from kg_application where app_id=:a",p("a",app)).get("status"));
+    }
     @Test void privateSocialHandlersClosedWhileBusinessHandlersPass() throws Exception {
         CommunityFeatureInterceptor gate=new CommunityFeatureInterceptor(feature);
         for(Class<?> type:Arrays.asList(AppCommunityController.class,AppTripChatController.class))for(Method m:type.getDeclaredMethods()){

@@ -857,6 +857,12 @@ def main():
     status, b = http('POST', '/app/activities/signups/%s/cancel' % s1, {'reason': '临时有事'}, app_token=ptok[1])
     check('A2 P1 取消 → cancelled', (200, 'cancelled'), (code(b), signup_row(s1)))
     check('A2 候补第 1 位 P3 自动转正', 'confirmed', signup_row(s3))
+    _, p4_ticket = http('GET', '/app/activities/signups/%s' % s4, app_token=ptok[4])
+    check('A2 P4 取号仍为 2，凭证显示实时排名第 1', ('2', 1),
+          (signup_row(s4, 'waitlist_no'), data(p4_ticket).get('waitlistNo')))
+    _, p4_list = http('GET', '/app/activities/mine?tab=joined', app_token=ptok[4])
+    p4_state = next((row.get('state') for row in p4_list.get('data') or [] if int(row['activityId']) == act_free), None)
+    check('A2 P4 在我的报名看到相同候补排名', '候补第1位', p4_state)
     check('A2 递补后：已报名仍 2、候补剩 1', (2, 1), act_counts(act_free)[:2])
     check_counters('A2 取消递补后', act_free)
     check('A2 P1 离开活动群、P3 进群', (1, 1),

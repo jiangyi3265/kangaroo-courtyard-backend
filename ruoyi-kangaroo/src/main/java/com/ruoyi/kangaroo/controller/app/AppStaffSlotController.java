@@ -8,7 +8,7 @@ import com.ruoyi.kangaroo.ext.KgJdbc;
 
 @RestController
 @RequestMapping("/app/staff/interview-slots")
-@AppAuth(staff=true, merchant=true)
+@AppAuth(staff=true, merchant=true, cityLeadAfterSwitch=true)
 public class AppStaffSlotController {
     private final KgStaffSlotService slots;
     public AppStaffSlotController(KgStaffSlotService slots) { this.slots=slots; }

@@ -82,6 +82,11 @@ class KgPointsServiceTest
 
     // ---------------------------------------------------------------- 等级与可用积分
 
+    @Test void earlyDepartureStopsAccruingServiceDays() {
+        assertEquals(3,KgPointsService.creditableDays(com.ruoyi.kangaroo.ext.KgJdbc.p(
+                "arrivalDate","2020-01-01","offboardTime","2020-01-03 15:00:00","stayDays",30)));
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void levelFollowsEarnedPointsWhileBalanceIsWhatIsLeft()
@@ -138,7 +143,7 @@ class KgPointsServiceTest
                 && "volunteer".equals(((Map<String, Object>) m).get("t")) && Long.valueOf(9).equals(((Map<String, Object>) m).get("b"))
                 && Long.valueOf(7).equals(((Map<String, Object>) m).get("u"))));
         // 2026-10-16 内测反馈 2.0：完成消息请 TA 评价这家店，点开直接进写评价页
-        verify(messages).send(eq(7L), eq("user"), eq("system"), eq("换工换宿已完成"), eq("换工换宿已完成，获得 96 积分。说说这家店怎么样？"), eq("application"), eq(9L),
+        verify(messages).send(eq(7L), eq("user"), eq("system"), eq("换工已完成"), eq("换工已完成，获得 96 积分。说说这家店怎么样？"), eq("application"), eq(9L),
                 eq("/pages/profile/review?bizType=application&bizId=9"));
         verify(invites).rewardInviter(7L, "volunteer", 102L, 1L);
     }
@@ -149,7 +154,7 @@ class KgPointsServiceTest
         when(configs.selectConfigByKey(KgPointLedger.KEY_VOLUNTEER_PER_DAY)).thenReturn("10");
         volunteerApp(today.minusDays(40), 30);
         assertTrue(service.autoFinishVolunteer(9L));
-        verify(messages).send(eq(7L), eq("user"), eq("system"), eq("换工换宿已完成"), eq("换工换宿已完成，获得 300 积分。说说这家店怎么样？"), eq("application"), eq(9L),
+        verify(messages).send(eq(7L), eq("user"), eq("system"), eq("换工已完成"), eq("换工已完成，获得 300 积分。说说这家店怎么样？"), eq("application"), eq(9L),
                 eq("/pages/profile/review?bizType=application&bizId=9"));
     }
 
@@ -160,7 +165,7 @@ class KgPointsServiceTest
         volunteerApp(today.minusDays(9), 30);
         when(db.count(startsWith("select count(*) from kg_review where biz_type = 'application' and biz_id = :a and app_user_id = :u"), eq(p("a", 9L, "u", 7L)))).thenReturn(1L);
         service.finishVolunteer(ctx, 9L, 8);
-        verify(messages).send(eq(7L), eq("user"), eq("system"), eq("换工换宿已完成"), eq("换工换宿已完成，获得 96 积分。"), eq("application"), eq(9L), eq("/pages/profile/index?s=3"));
+        verify(messages).send(eq(7L), eq("user"), eq("system"), eq("换工已完成"), eq("换工已完成，获得 96 积分。"), eq("application"), eq(9L), eq("/pages/profile/index?s=3"));
     }
 
     @Test
@@ -169,16 +174,16 @@ class KgPointsServiceTest
         when(configs.selectConfigByKey(KgPointLedger.KEY_VOLUNTEER_PER_DAY)).thenReturn("0");
         volunteerApp(today.minusDays(9), 30);
         assertEquals(0, service.finishVolunteer(ctx, 9L, 8).get("points"));
-        verify(messages).send(eq(7L), eq("user"), eq("system"), eq("换工换宿已完成"), eq("换工换宿已完成。说说这家店怎么样？"), eq("application"), eq(9L),
+        verify(messages).send(eq(7L), eq("user"), eq("system"), eq("换工已完成"), eq("换工已完成。说说这家店怎么样？"), eq("application"), eq(9L),
                 eq("/pages/profile/review?bizType=application&bizId=9"));
     }
 
     @Test
     void completionTextVariants()
     {
-        assertEquals("换工换宿已完成，获得 5 积分。说说这家店怎么样？", KgPointsService.completionText(5, false));
-        assertEquals("换工换宿已完成。说说这家店怎么样？", KgPointsService.completionText(0, false));
-        assertEquals("换工换宿已完成，获得 5 积分。", KgPointsService.completionText(5, true));
+        assertEquals("换工已完成，获得 5 积分。说说这家店怎么样？", KgPointsService.completionText(5, false));
+        assertEquals("换工已完成。说说这家店怎么样？", KgPointsService.completionText(0, false));
+        assertEquals("换工已完成，获得 5 积分。", KgPointsService.completionText(5, true));
         assertEquals("/pages/profile/review?bizType=application&bizId=12", KgPointsService.reviewRoute(12L));
     }
 

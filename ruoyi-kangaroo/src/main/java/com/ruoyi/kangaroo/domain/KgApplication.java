@@ -116,6 +116,10 @@ public class KgApplication extends BaseEntity
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private Date onboardTime;
 
+    private Date workEndTime;
+    public Date getWorkEndTime() { return workEndTime; }
+    public void setWorkEndTime(Date value) { workEndTime = value; }
+
     /** 删除标志 */
     private String delFlag;
 

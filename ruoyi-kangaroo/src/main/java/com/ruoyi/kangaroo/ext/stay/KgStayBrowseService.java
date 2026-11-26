@@ -1231,7 +1231,6 @@ public class KgStayBrowseService
         Map<String, Object> rt = roomType(roomTypeId);
         Long stayId = KgJdbc.asLong(rt.get("stayId"));
         Map<String, Object> s = onlineStay(stayId);
-        StayBookingChannel.requireOnline(s);
         rt.put("opType", s.get("opType"));
         LocalDate in = date(checkIn);
         LocalDate out = date(checkOut);

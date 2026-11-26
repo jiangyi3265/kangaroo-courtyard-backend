@@ -51,8 +51,16 @@ class KgIssueSheetDatabaseTest {
  @Test void chatsFollowSeatIdentityIncludingLegacyWrongMode(){
   db.insert("kg_chat_conv",p("conv_id",91L,"conv_type","direct","pair_key","d:1:2"));db.insert("kg_chat_member",p("conv_id",91L,"app_user_id",1L,"role","member"));
   notice(1,91,"staff","0");notice(2,91,"user","1");db.update("update kg_message set category='chat',biz_type='chat_conv'",p());
-  assertTrue(messages.selectAppMessagePage(1L,"staff",null,"main",0,20).isEmpty());assertEquals(1,messages.selectAppMessagePage(1L,"user",null,"main",0,20).size());
-  assertEquals(0,messages.countUnread(1L,"staff"));assertEquals(1,messages.selectAppMessages(1L,"user",null).size());
+  tx.execute(status->{
+   status.setRollbackOnly();
+   String flag="kangaroo.private_chat.enabled";
+   db.update("delete from sys_config where config_key=:k",p("k",flag));
+   assertTrue(messages.selectAppMessages(1L,"user","chat").isEmpty());
+   db.insert("sys_config",p("config_name","私信测试","config_key",flag,"config_value","true"));
+   assertTrue(messages.selectAppMessagePage(1L,"staff",null,"main",0,20).isEmpty());assertEquals(1,messages.selectAppMessagePage(1L,"user",null,"main",0,20).size());
+   assertEquals(0,messages.countUnread(1L,"staff"));assertEquals(1,messages.selectAppMessages(1L,"user",null).size());
+   return null;
+  });
  }
  @Test void bathroomFiltersUseExplicitDescriptionBeforePagination(){
   long priv=job("双人间 独立卫生间"),shared=job("四人间 公共卫生间");job("无独立卫生间，房型待定");job("房型待定");
@@ -73,8 +81,14 @@ class KgIssueSheetDatabaseTest {
   StaffSupport.Ctx c=new StaffSupport.Ctx();c.storeId=2L;c.role="merchant";c.me=new AppLoginUser();c.me.setUserId(2L);StaffGrantView grant=new StaffGrantView();grant.setStoreId(2L);grant.setRoleCode("merchant");grant.setActive(true);c.me.setStaffGrants(Collections.singletonList(grant));
   Map<String,Object> detail=service.forApplication(c,a);assertEquals(Boolean.TRUE,((Map<?,?>)detail.get("candidate")).get("insurable"));
   long plan=db.insert("kg_insurance_plan",p("plan_name","测试保险","days",30,"price",0));
-  tx.execute(s->service.apply(c,a,plan,String.valueOf(detail.get("defaultStart"))));assertEquals(1,db.count("select count(*) from kg_insurance_apply where app_id=:a and store_id=2",p("a",a)));
-  c.storeId=1L;assertThrows(ServiceException.class,()->service.forApplication(c,a));
+  String start=String.valueOf(detail.get("defaultStart"));
+  assertEquals(409,assertThrows(ServiceException.class,()->tx.execute(s->service.apply(c,a,plan,start))).getCode());
+  assertEquals(0,db.count("select count(*) from kg_insurance_apply where app_id=:a",p("a",a)));
+  tx.execute(s->service.createForPayment(c,a,plan,start));
+  assertEquals(1,db.count("select count(*) from kg_insurance_apply where app_id=:a and store_id=2 and status='pending_payment'",p("a",a)));
+  c.storeId=1L;
+  assertEquals(403,assertThrows(ServiceException.class,()->service.forApplication(c,a)).getCode());
+  assertEquals(403,assertThrows(ServiceException.class,()->tx.execute(s->service.createForPayment(c,a,plan,start))).getCode());
  }
  @Test void cancellingLinkedActivityAndRemovingPostIsAtomicAndOwnerOnly(){
   long a=db.insert("kg_activity",p("app_user_id",1L,"source","user","title","测试活动","start_time",Governance.now().plusDays(1),"status","open","store_id",1L));long post=db.insert("kg_post",p("app_user_id",1L,"activity_id",a,"content","测试动态","status","online"));

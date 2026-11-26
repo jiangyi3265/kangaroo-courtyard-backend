@@ -301,7 +301,7 @@ class KgStayMediaServiceTest
         assertEquals(V, rt.get("videoUrl"));
         @SuppressWarnings("unchecked")
         Map<String, Object> limits = (Map<String, Object>) out.get("limits");
-        assertEquals(50L, limits.get("videoMb"));
+        assertEquals(200L, limits.get("videoMb"));
         assertEquals(60, limits.get("videoSeconds"));
     }
 

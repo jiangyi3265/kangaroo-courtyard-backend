@@ -461,6 +461,10 @@ public class KgDispatchService
         targets.add(target("favorites", "相关岗位候选人（收藏该岗位 " + fav + " 人）", fav));
         int city = recipients(storeId, jobId, "city").size();
         targets.add(target("city", "同城其他门店主管（" + city + " 人）", city));
+        if (RolePhase.isNew()) {
+            long alternatives = support.coveredCityLeads(storeId).stream().filter(uid -> !uid.equals(c.uid())).count();
+            if (alternatives > 0) out.put("staffFallbackCount",alternatives);
+        }
         out.put("targets", targets);
         int subscribers = recipients(storeId, jobId, "subscribers").size();
         out.put("subscribers", subscribers);
@@ -614,6 +618,12 @@ public class KgDispatchService
         // 同时也在本店有授权的，按本店员工发（链到本店调度页），不重复发
         cityIds.removeAll(staffIds);
         cityIds.remove(c.uid());
+        boolean fallback = RolePhase.isNew() && staffIds.isEmpty() && cityIds.isEmpty()
+                && !java.util.Collections.disjoint(ts,Arrays.asList("manager","staff","city"));
+        if (fallback) {
+            staffIds.addAll(support.coveredCityLeads(storeId));
+            staffIds.remove(c.uid());
+        }
         // 推给用户的名单要按约定过滤：不向往期候选人做营销触达；用户暂停了「新机会提醒」或正处于免打扰时段的不推；24 小时内推过的不再推
         int usersSkipped = 0;
         int usersMatched = userIds.size();
@@ -668,7 +678,7 @@ public class KgDispatchService
         {
             // 本店员工直接打开这个岗位的紧急标记页（缺口、截止时间都在上面）；之前只链到看板首页，还得自己找是哪个岗位
             if (support.notifyStaffWithId(uid, MessageCategory.SYSTEM, "紧急招募：" + j.get("title"), text, "job", jobId,
-                    "/pages/staff/dispatch?s=3&jobId=" + jobId) != null) staffNotified++;
+                    "/pages/staff/dispatch?s=3&jobId=" + jobId + (RolePhase.isNew() ? "&storeId="+storeId : "")) != null) staffNotified++;
         }
         for (Long uid : cityIds)
         {
@@ -691,6 +701,7 @@ public class KgDispatchService
         support.op(c, "dispatch_urgent", "紧急标记", "general", j.get("title") + " " + LEVELS[level], true, null);
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("staffNotified", staffNotified);
+        if (fallback) out.put("cityLeadNotified",staffNotified);
         out.put("staffSkipped", staffIds.size() + cityIds.size() - staffNotified);
         out.put("usersNotified", usersNotified);
         out.put("usersMatched", usersMatched);

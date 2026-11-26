@@ -131,8 +131,8 @@ class KgCommunityFeatureDatabaseTest {
             assertEquals(sources,activities.forStay("验收城市",java.time.LocalDate.now().toString(),java.time.LocalDate.now().plusDays(7).toString()).size());
             java.util.Map<String,Object> store=activities.forStore(981L);
             assertEquals(sources,((java.util.List<?>)store.get("current")).size());
-            assertEquals(sources,((java.util.List<?>)store.get("past")).size());
-            assertEquals(sources*2,activities.favorites(983L).size());
+            assertEquals(0,((java.util.List<?>)store.get("past")).size());
+            assertEquals(sources,activities.favorites(983L).size());
         }
         assertEquals(6,db.count("select count(*) from kg_activity where store_id=981",p()),"关闭不删除原内容");
     }

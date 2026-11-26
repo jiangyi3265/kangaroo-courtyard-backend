@@ -94,6 +94,16 @@ class KgInteractionNoticeTest
     // ---------------------------------------------------------------- 评论：发给谁
 
     @Test
+    void repliesPersistOnlyTheServerResolvedRegion()
+    {
+        post(3L);
+        parent(4L);
+        posts.comment(11L, 7L, 22L, "去古城怎么走", null, "福建");
+        verify(db).insert(eq("kg_post_comment"), argThat(row -> "福建".equals(row.get("ip_region"))
+                && !row.containsKey("ip") && !row.containsKey("ip_address")));
+    }
+
+    @Test
     void topLevelCommentNotifiesOnlyTheAuthor()
     {
         post(3L);

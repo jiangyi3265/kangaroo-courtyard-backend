@@ -93,7 +93,8 @@ public class KgMessageServiceImpl implements IKgMessageService
     {
         String b = bizType == null ? "" : bizType;
         if ("member_case".equals(b) || "member_case_result".equals(b) || "merchant_case".equals(b)) return true;
-        if ("mediation".equals(b) || "mediation_jury".equals(b) || "insurance_finance".equals(b) || "insurance_policy".equals(b)) return true;
+        if ("mediation".equals(b) || "mediation_jury".equals(b) || "insurance_finance".equals(b) || "insurance_policy".equals(b)
+                || "insurance_city_refund".equals(b)) return true;
         String t = title == null ? "" : title;
         if ("post".equals(b) || "trip_plan".equals(b) || b.startsWith("activity"))
         {
@@ -110,7 +111,7 @@ public class KgMessageServiceImpl implements IKgMessageService
     /** 「我的提醒」里能暂停这条消息的开关；审核结果返回 null（关不掉），其余同 prefKeyOf */
     static String prefKeyOf(String category, String bizType, String title)
     {
-        return reviewResult(bizType, title) ? null : prefKeyOf(category, bizType);
+        return com.ruoyi.kangaroo.ext.user.KgSubscribeScenes.isActivityReview(bizType,title) || reviewResult(bizType, title) ? null : prefKeyOf(category, bizType);
     }
 
     private boolean paused(Long userId, String mode, String category, String bizType)

@@ -78,7 +78,7 @@ public class AppStaffOpsController
 
     // ---------- 面试日程 ----------
 
-    @AppAuth(staff = true, merchant = true)
+    @AppAuth(staff = true, merchant = true, cityLeadAfterSwitch = true)
     @GetMapping("/interviews")
     public AjaxResult interviewList(@RequestParam(required = false) Long storeId, @RequestParam(required = false) String range,
             @RequestParam(required = false) String date)
@@ -86,7 +86,7 @@ public class AppStaffOpsController
         return AjaxResult.success(interviews.schedule(support.ctx(storeId), range, date));
     }
 
-    @AppAuth(staff = true, merchant = true)
+    @AppAuth(staff = true, merchant = true, cityLeadAfterSwitch = true)
     @GetMapping("/interviews/{id}")
     public AjaxResult interviewDetail(@PathVariable Long id)
     {
@@ -104,7 +104,7 @@ public class AppStaffOpsController
         return support.ctx(KgJdbc.asLong(r.get("storeId")));
     }
 
-    @AppAuth(staff = true, merchant = true)
+    @AppAuth(staff = true, merchant = true, cityLeadAfterSwitch = true)
     @PostMapping("/interviews/{id}/reschedule")
     public AjaxResult reschedule(@PathVariable Long id, @RequestBody Map<String, Object> body)
     {
@@ -151,14 +151,14 @@ public class AppStaffOpsController
 
     // ---------- 保险 ----------
 
-    @AppAuth(staff = true, merchant = true)
+    @AppAuth(staff = true, merchant = true, staffInsurance = true)
     @GetMapping("/insurance")
     public AjaxResult insuranceOverview(@RequestParam(required = false) Long storeId, @RequestParam(required = false) String tab)
     {
         return AjaxResult.success(insurance.overview(support.ctx(storeId), tab));
     }
 
-    @AppAuth(staff = true, merchant = true)
+    @AppAuth(staff = true, merchant = true, staffInsurance = true)
     @GetMapping("/insurance/plans")
     public AjaxResult insurancePlans()
     {
@@ -166,14 +166,21 @@ public class AppStaffOpsController
         return AjaxResult.success(insurance.plans());
     }
 
-    @AppAuth(staff = true, merchant = true)
+    @AppAuth(staff = true, merchant = true, staffInsurance = true)
     @GetMapping("/insurance/app/{appId}")
     public AjaxResult insuranceForApp(@PathVariable Long appId)
     {
-        return AjaxResult.success(insurance.forApplication(insuranceContext(appId), appId));
+        StaffSupport.Ctx context;
+        try {
+            context = insuranceContext(appId);
+        } catch (ServiceException e) {
+            if (!Integer.valueOf(403).equals(e.getCode())) throw e;
+            return AjaxResult.success(insurance.historicalForStaff(appId));
+        }
+        return AjaxResult.success(insurance.forApplication(context, appId));
     }
 
-    @AppAuth(staff = true, merchant = true)
+    @AppAuth(staff = true, merchant = true, staffInsurance = true)
     @GetMapping("/insurance/to-buy")
     public AjaxResult insuranceToBuy(@RequestParam(required = false) Long storeId)
     {
@@ -181,7 +188,7 @@ public class AppStaffOpsController
     }
 
     /** storeId 为空 = 本账号有授权的全部门店 */
-    @AppAuth(staff = true, merchant = true)
+    @AppAuth(staff = true, merchant = true, staffInsurance = true)
     @GetMapping("/insurance/policies")
     public AjaxResult insurancePolicies(@RequestParam(required = false) Long storeId, @RequestParam(required = false) String status,
             @RequestParam(required = false) String keyword, @RequestParam(defaultValue = "0") int days,
@@ -202,7 +209,7 @@ public class AppStaffOpsController
         return AjaxResult.success(insurance.policies(ids, status, keyword, days, sort));
     }
 
-    @AppAuth(staff = true, merchant = true)
+    @AppAuth(staff = true, merchant = true, staffInsurance = true)
     @GetMapping("/insurance/{applyId}/notices")
     public AjaxResult insuranceNotices(@PathVariable Long applyId)
     {
@@ -214,17 +221,20 @@ public class AppStaffOpsController
      * storeId 可不传：按申请所在门店取身份；传了就按那家门店取，和申请门店不一致时服务层返回 403。
      * needManager 放在事务外调用，拒绝时记的失败日志不会跟着回滚
      */
+    @AppAuth(staff = true, staffInsurance = true)
     @PutMapping("/insurance/applies/{applyId}/policy")
     public AjaxResult insuranceRegisterPolicy(@PathVariable Long applyId, @RequestParam(required = false) Long storeId,
             @RequestBody(required = false) Map<String, Object> body)
     {
         StaffSupport.Ctx c = storeId == null ? ctxOf("kg_insurance_apply", "apply_id", applyId) : support.ctx(storeId);
         support.need(c, "insurance", StaffPerms.AUDIT, "insurance_effect", "登记保单号");
+        if (com.ruoyi.kangaroo.ext.staff.RolePhase.isNew() && body != null && (body.containsKey("startDate") || body.containsKey("endDate")))
+            return AjaxResult.success(insurance.effectByManager(c,applyId,s(body,"policyNo"),s(body,"startDate"),s(body,"endDate")));
         return AjaxResult.success(insurance.effectByManager(c, applyId, s(body, "policyNo")));
     }
 
     /** 一键购买：逐条提交投保申请（每条独立成败），起保日期取到店日期与今天中较晚的一天 */
-    @AppAuth(staff = true, merchant = true)
+    @AppAuth(staff = true, merchant = true, staffInsurance = true)
     @PostMapping("/insurance/apply-batch")
     public AjaxResult insuranceApplyBatch(@RequestParam(required = false) Long storeId, @RequestBody Map<String, Object> body)
     {
@@ -268,7 +278,7 @@ public class AppStaffOpsController
         return AjaxResult.success(failed.isEmpty() ? "已提交 " + ok + " 份投保申请" : "已提交 " + ok + " 份，" + failed.size() + " 份未提交", r);
     }
 
-    @AppAuth(staff = true, merchant = true)
+    @AppAuth(staff = true, merchant = true, staffInsurance = true)
     @PostMapping("/insurance/apply")
     public AjaxResult insuranceApply(@RequestBody Map<String, Object> body)
     {

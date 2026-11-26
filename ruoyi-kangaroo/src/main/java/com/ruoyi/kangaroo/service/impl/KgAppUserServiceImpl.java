@@ -52,6 +52,16 @@ public class KgAppUserServiceImpl implements IKgAppUserService
     }
 
     @Override
+    public int setHonoraryTitle(Long userId, String title, String actor)
+    {
+        if (!"".equals(title) && !"城市鼠".equals(title))
+        {
+            throw new ServiceException("请选择城市鼠或清除头衔");
+        }
+        return kgAppUserMapper.setHonoraryTitle(mustExist(userId).getUserId(), title, actor);
+    }
+
+    @Override
     public int changeStatus(Long userId, String status)
     {
         if (!STATUS_NORMAL.equals(status) && !STATUS_DISABLED.equals(status))

@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Isolation;
 import com.alibaba.fastjson2.JSON;
 import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.operations.OpsScope;
 import com.ruoyi.kangaroo.ext.staff.CityLeadScope;
 import com.ruoyi.kangaroo.ext.user.KgPointLedger;
 import com.ruoyi.kangaroo.service.IKgMessageService;
@@ -30,6 +31,7 @@ import com.ruoyi.common.exception.ServiceException;
     @Autowired private KgMediationOrders orders;
     @Autowired private IKgStaffGrantService grants;
     @Autowired private CityLeadScope cityScope;
+    @Autowired private OpsScope opsScope;
     @Autowired private KgPointLedger ledger;
     @Autowired private IKgMessageService messages;
     @Autowired private KgBadgeService badges;
@@ -48,7 +50,7 @@ import com.ruoyi.common.exception.ServiceException;
         Set<Long> stores=new LinkedHashSet<>();
         if(uid==null||grants==null)return stores;
         for(StaffGrantView g:grants.loadActiveGrantViews(uid))
-            if(Boolean.TRUE.equals(g.getActive())&&"manager".equals(g.getRoleCode())&&g.getStoreId()!=null)stores.add(g.getStoreId());
+            if(Boolean.TRUE.equals(g.getActive())&&!Boolean.TRUE.equals(g.getSharedRecruitment())&&"manager".equals(g.getRoleCode())&&g.getStoreId()!=null)stores.add(g.getStoreId());
         return stores;
     }
     private boolean relatedToStore(Long uid,Long store){return db.count("select count(*) from kg_staff_grant where app_user_id=:u and store_id=:s and role_code<>'city_lead' and status='0' and del_flag='0'",p("u",uid,"s",store))>0;}
@@ -58,8 +60,55 @@ import com.ruoyi.common.exception.ServiceException;
     public Map<String,Object> list(Long uid,String mode,String state,int page,boolean hq){
         Map<String,Object> ps=p("u",uid);String scope="(c.user_id=:u or c.store_id in(select store_id from kg_staff_grant where app_user_id=:u and role_code='merchant' and status='0' and del_flag='0'))";
         if(hq)scope="1=1";
-        else if("city".equals(mode)){List<Long> stores=new ArrayList<>();for(Long s:cityScope.stores(uid).keySet())if(!relatedToStore(uid,s))stores.add(s);if(stores.isEmpty())return p("rows",Collections.emptyList(),"total",0);ps.put("stores",stores);scope="c.store_id in(:stores) and c.user_id<>:u";}
+        else if("city".equals(mode)){Set<Long> stores=cityScope.stores(uid).keySet();if(stores.isEmpty())return p("rows",Collections.emptyList(),"total",0);ps.put("stores",stores);scope=CITY_REVIEW_CASES;}
         else if("support".equals(mode)){Set<Long> stores=supportStores(uid);if(stores.isEmpty())return p("rows",Collections.emptyList(),"total",0);ps.put("stores",stores);scope="c.order_type='application' and c.store_id in(:stores) and c.user_id<>:u";}
+        return pageCases(scope,ps,state,page);
+    }
+
+    // A city reviewer cannot handle their own application or a store they represent in another role.
+    private static final String CITY_REVIEW_CASES = "c.store_id in(:stores) and c.user_id<>:u and not exists ("
+            + "select 1 from kg_staff_grant g where g.app_user_id=:u and g.store_id=c.store_id "
+            + "and g.role_code<>'city_lead' and g.status='0' and g.del_flag='0')";
+    private static final String OVERDUE = " and c.closed_at is null and c.create_time<:cutoff";
+
+    public long countOverdueCityCases(Long uid,List<Long> stores,LocalDateTime at){
+        if(stores.isEmpty()) return 0;
+        return db.count("select count(*) from kg_mediation_case c where "+CITY_REVIEW_CASES+OVERDUE,
+                p("u",uid,"stores",stores,"cutoff",at.minusDays(7)));
+    }
+
+    public Map<String,Object> cityCases(Long uid,Long city,String dutyRole,String identity,boolean overdue,String state,int page){
+        if(city==null || city<=0) throw new ServiceException("请选择提醒对应的城市",422);
+        StaffGrantView selected=null;
+        for(StaffGrantView grant:grants.loadActiveGrantViews(uid)){
+            if(!"city_lead".equals(grant.getRoleCode()) || !Boolean.TRUE.equals(grant.getActive())) continue;
+            String key=grant.getStoreId()!=null ? "store:"+grant.getStoreId() : "city:"+grant.getCityId();
+            if((key+":city_lead").equals(identity)){selected=grant;break;}
+        }
+        if(selected==null || (selected.getStoreId()==null && !city.equals(selected.getCityId())))
+            throw new ServiceException("请切换到提醒对应的城市主理人身份",403);
+        List<Long> cityStores=opsScope.cityStores(city);
+        if(selected.getStoreId()!=null && !cityStores.contains(selected.getStoreId()))
+            throw new ServiceException("请切换到提醒对应的城市主理人身份",403);
+        List<Long> stores=cityScope.selectedStores(uid,selected);
+        stores.retainAll(cityStores);
+        if(stores.isEmpty()) throw new ServiceException("当前身份没有该城市的调解权限",403);
+        if(!str(dutyRole).isEmpty()){
+            if(!Arrays.asList("keeper","manager").contains(dutyRole)) throw new ServiceException("无效的代岗职责",422);
+            try {
+                stores.retainAll(OpsScope.ids(opsScope.requireOwned(uid,city,dutyRole,true)));
+            } catch(ServiceException e){
+                if(!Integer.valueOf(403).equals(e.getCode())) throw e;
+                throw new ServiceException("你当前已没有该城市的这项代岗职责",403);
+            }
+        }
+        if(stores.isEmpty()) return p("rows",Collections.emptyList(),"total",0);
+        Map<String,Object> ps=p("u",uid,"stores",stores);
+        if(overdue) ps.put("cutoff",now().minusDays(7));
+        return pageCases(CITY_REVIEW_CASES+(overdue?OVERDUE:""),ps,state,page);
+    }
+
+    private Map<String,Object> pageCases(String scope,Map<String,Object> ps,String state,int page){
         if(!str(state).isEmpty()){scope+=" and c.status=:state";ps.put("state",state);}
         return db.page("select c.case_id,c.case_no,c.order_type,c.category,c.city,c.status,c.urgent,c.accept_deadline,c.create_time,c.update_time,c.handler_id,s.store_name from kg_mediation_case c join kg_store s on s.store_id=c.store_id where "+scope+" order by c.urgent desc,c.update_time desc,c.case_id desc",ps,page,30);
     }
@@ -72,7 +121,7 @@ import com.ruoyi.common.exception.ServiceException;
         Long store=id(o.get("storeId")),user=id(o.get("userId"));String as=uid.equals(user)?"user":orders.merchant(uid,store)?"merchant":"";if(as.isEmpty())denied();
         // 这笔订单的调解已出结果（双方接受裁决 / 总部终局复核后关闭）：双方都不能再发起；撤回的、没出结果就关闭的仍可以（2026-11-09 主人拍板）
         require(!orders.settled(type,id(o.get("orderId"))),KgMediationOrders.SETTLED);
-        require(orders.eligible(o),"该订单未进入可调解阶段，或已超过关闭后15天");
+        require(orders.eligibleFor(o,uid),"该订单未进入可调解阶段，或已超过关闭后15天");
         require(!str(o.get("city")).isEmpty(),"门店尚未设置城市，请联系平台补充");
         require(db.count("select count(*) from kg_mediation_case where order_type=:t and order_id=:o and status<>'closed' for update",p("t",type,"o",o.get("orderId")))==0,"该订单已有进行中的调解，请在原工单补充材料");
         LocalDateTime incident=time(b.get("incidentAt"));require(!incident.isAfter(now().plusMinutes(5)),"发生时间不能晚于当前时间");long amount=num(b.get("amountFen"));require(amount>=0&&amount<=100000000,"涉及金额请填写 0～1000000 元");
@@ -81,7 +130,8 @@ import com.ruoyi.common.exception.ServiceException;
         long cid=db.insert("kg_mediation_case",p("request_key",key,"order_type",type,"order_id",o.get("orderId"),"order_no",o.get("orderNo"),"user_id",user,"store_id",store,"city",o.get("city"),"initiator_id",uid,"initiator_role",as,"category",category,"narrative",narrative,"claims",claims,"incident_at",incident,"urgent",urgent?"1":"0","amount_fen",amount,"phone",phone,"accept_deadline",now().plusHours(urgent?2:24)));
         String cityCode=Integer.toUnsignedString(str(o.get("city")).hashCode(),36).toUpperCase(Locale.ROOT);
         db.update("update kg_mediation_case set case_no=:n where case_id=:c",p("c",cid,"n","JF-"+cityCode+"-"+LocalDate.now(ZONE).toString().replace("-","")+"-"+cid));
-        attach(uid,cid,files,false);Map<String,Object> c=get(cid,true);log(c,"app:"+uid,as,"submit","pending","提交调解","parties");
+        attach(uid,cid,files,false);Map<String,Object> c=get(cid,true);boolean juryRequest=Boolean.TRUE.equals(b.get("requestJury")) && orders.volunteerApplicant(o,uid) && !urgent && JURY.contains(category);
+        log(c,"app:"+uid,as,"submit","pending",juryRequest?"报名人对店家处理结果有异议，申请大众评审":"提交调解","parties");
         if(!uid.equals(user))notify(c,user,"user","submitted_party","门店已发起纠纷调解，请补充材料");
         for(Long merchant:orders.merchants(store))if(!merchant.equals(uid))notify(c,merchant,"staff","submitted_party","收到纠纷调解，请补充说明和材料","merchant");
         if("merchant".equals(as))notifySupport(c,"merchant_submit","店家已提交调解材料，可接单跟进");
@@ -96,6 +146,13 @@ import com.ruoyi.common.exception.ServiceException;
     }
     public Map<String,Object> detail(Long uid,Long cid,boolean hq){
         Map<String,Object> c=get(cid,false);String as=role(uid,c,hq);boolean staff="city".equals(as)||hq;c.put("viewerRole",as);c.put("canContribute",!"support".equals(as));c.put("canHandle","city".equals(as)&&uid.equals(KgJdbc.asLong(c.get("handlerId"))));
+        boolean hqHandling = headquartersHasCase(c);
+        boolean firstReview = firstReviewState(str(c.get("status")));
+        c.put("hqHandling", hqHandling);
+        c.put("canHqTakeover", headquarters(hq) && firstReview && !hqHandling);
+        c.put("canHqFirstReview", headquarters(hq) && firstReview && hqHandling);
+        c.put("canHqReview", headquarters(hq) && "appealed".equals(c.get("status")));
+        c.put("canHqReassign", headquarters(hq) && !"closed".equals(c.get("status")));
         Map<String,Object> material=merchantMaterial(c),claim=supportClaim(c);Long owner=claim==null?null:id(claim.get("content"));
         boolean open=ASSISTANCE_STATES.contains(str(c.get("status"))),support="support".equals(as);
         c.put("merchantMaterialsReady",material!=null);c.put("merchantMaterialsAt",material==null?null:material.get("createTime"));
@@ -154,6 +211,8 @@ import com.ruoyi.common.exception.ServiceException;
         return value;
     }
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED) public void command(Long uid,Long cid,String action,Map<String,Object>b,boolean hq,String adminActor){
+        if (Arrays.asList("hqTakeover","hqReview","reassign").contains(action) && !headquarters(hq))
+            throw new ServiceException("仅总部可接手初审、转交或提交终局复核",403);
         Map<String,Object> c=get(cid,true);String as=role(uid,c,hq),state=str(c.get("status")),actor=hq?adminActor:"app:"+uid;
         if("merchantResponse".equals(action)){merchantResponse(uid,c,b,as);return;}
         if("supportAccept".equals(action)){
@@ -194,6 +253,15 @@ import com.ruoyi.common.exception.ServiceException;
             require(files.size()+db.count("select count(*) from kg_mediation_file where case_id=:c and owner_actor=:a and redacted='0'",p("c",cid,"a",actor))<=9,"每方最多9项证据");attach(uid,cid,files,false);log(c,actor,as,"evidence",state,"补充证据 "+files.size()+" 项","parties");if("merchant".equals(as))notifySupport(c,"merchant_evidence:"+Collections.max(files),"店家已补充调解材料，请接单或继续跟进");return;
         }
         if("statement".equals(action)){require(Arrays.asList("pending","accepted","verifying","ready","appealed").contains(state),"当前阶段不能补充陈述");log(c,actor,as,"statement",state,text(b,"note",10,5000),hq||"city".equals(as)?"staff":"private");if("merchant".equals(as))notifySupport(c,"merchant_statement:"+UUID.randomUUID(),"店家已补充调解说明，请接单或继续跟进");return;}
+        if ("hqTakeover".equals(action)) {
+            require(firstReviewState(state),"当前阶段不可接手初审");
+            if (headquartersHasCase(c)) return;
+            db.update("update kg_mediation_case set handler_id=null,accepted_at=coalesce(accepted_at,now()) where case_id=:c",p("c",cid));
+            resolveEvents(c,"hq:new","overdue","hq:assistance");
+            transition(c,actor,as,"hq_takeover","pending".equals(state)?"accepted":state,"总部已接手初审，将核实双方陈述和材料");
+            notifyParties(c,"hq_takeover","总部已接手纠纷调解初审");
+            return;
+        }
         if("accept".equals(action)){
             require("city".equals(as)&&"pending".equals(state),"只有本城负责人可以接待接单工单");
             // 总部已转交给别人（handler_id 已定）：其他负责人不能再接，否则会把转交覆盖掉
@@ -201,13 +269,13 @@ import com.ruoyi.common.exception.ServiceException;
             db.update("update kg_mediation_case set handler_id=:u,accepted_at=now() where case_id=:c",p("c",cid,"u",uid));resolveEvents(c,"hq:new","overdue","hq:assistance");transition(c,actor,as,action,"accepted","城市负责人已接单");notifyParties(c,"accepted","调解已接单，正在核实");return;
         }
         if("verify".equals(action)){
-            assigned(uid,c,as);require(Arrays.asList("accepted","verifying","ready").contains(state),"当前状态不能核实");
+            requireFirstReviewer(uid,c,as,hq);require(Arrays.asList("accepted","verifying","ready").contains(state),"当前状态不能核实");
             if("accepted".equals(state))transition(c,actor,as,"verifying","verifying","正在核实双方陈述与材料");String record=JSON.toJSONString(p("userStatement",text(b,"userStatement",10,5000),"merchantStatement",text(b,"merchantStatement",10,5000),"evidenceList",text(b,"evidenceList",2,5000),"finding",text(b,"finding",10,5000)));
             db.update("update kg_mediation_case set verification=:v where case_id=:c",p("c",cid,"v",record));log(c,actor,as,"verify",state,record,"staff");transition(c,actor,as,"verified","ready","已完成双方陈述与证据核实");return;
         }
         if("jury".equals(action)){assigned(uid,c,as);startJury(uid,c,b);return;}
         if("decision".equals(action)){
-            assigned(uid,c,as);require("ready".equals(state),"请先完成核实或等待评审结束");
+            requireFirstReviewer(uid,c,as,hq);require("ready".equals(state),"请先完成核实或等待评审结束");
             String decision=text(b,"decision",10,5000),basis=text(b,"basis",10,5000),measures=text(b,"measures",5,5000),impact=text(b,"creditImpact",2,1000);LocalDateTime deadline=time(b.get("executeDeadline"));require(deadline.isAfter(now()),"执行时限应晚于当前时间");
             boolean hasJury=db.count("select count(*) from kg_mediation_round where case_id=:c",p("c",cid))>0;String jr=hasJury?text(b,"juryReason",5,2000):"";if(hasJury)require(b.get("juryAdopted") instanceof Boolean,"请说明是否采纳评审意见");
             if(b.containsKey("adoptedVoteIds")){require(hasJury,"直接裁决没有评审意见可登记");recordAdoption(c,b,actor,as,jr);}
@@ -228,7 +296,7 @@ import com.ruoyi.common.exception.ServiceException;
             else {Map<String,Object> updated=get(cid,true);if("accepted".equals(updated.get("userConfirm"))&&"accepted".equals(updated.get("merchantConfirm")))close(c,actor,as,"双方接受裁决，调解已结束");else log(c,actor,as,"confirm",state,"一方已接受，等待另一方确认","parties");}return;
         }
         if("reassign".equals(action)){
-            require(hq&&!"closed".equals(state),"仅总部可转交未关闭的工单");
+            require(!"closed".equals(state),"已关闭工单不能转交");
             if(num(b.get("handlerId"))<=0)throw new ServiceException("请填写要转交的城市负责人的小程序账号 ID",422);Long next=id(b.get("handlerId"));String note=text(b,"note",10,500);
             // role() 对无关账号抛「无权访问此记录」，转交时换成能看懂的原因
             String nextRole;try{nextRole=role(next,c,false);}catch(ServiceException e){nextRole="";}
@@ -241,12 +309,26 @@ import com.ruoyi.common.exception.ServiceException;
             log(c,actor,as,"contact",state,text(b,"note",10,1000),"staff");resolveEvents(c,"urgent:phone");return;
         }
         if("hqReview".equals(action)){
-            require(hq&&"appealed".equals(state),"总部仅处理二次申诉");String result=text(b,"result",20,10000);db.update("update kg_mediation_case set hq_result=:r where case_id=:c",p("c",cid,"r",result));close(c,actor,as,"总部复核已完成，请查看终局结果");event(c,"hq:reviewed","headquarters","总部复核已完成","done");return;
+            require("appealed".equals(state),"总部仅处理二次申诉");String result=text(b,"result",20,10000);db.update("update kg_mediation_case set hq_result=:r where case_id=:c",p("c",cid,"r",result));close(c,actor,as,"总部复核已完成，请查看终局结果");event(c,"hq:reviewed","headquarters","总部复核已完成","done");return;
         }
         if("execution".equals(action)){require((hq||("city".equals(as)&&uid.equals(KgJdbc.asLong(c.get("handlerId")))))&&Arrays.asList("confirmation","appealed","closed").contains(state),"仅处理负责人可登记执行结果");log(c,actor,as,"execution",state,text(b,"note",10,5000),"parties");return;}
         throw new ServiceException("不支持的操作",422);
     }
     private void assigned(Long uid,Map<String,Object>c,String as){require("city".equals(as)&&uid.equals(KgJdbc.asLong(c.get("handlerId"))),"仅接单的城市负责人可以处理");}
+    private static boolean firstReviewState(String state) {
+        return Arrays.asList("pending","accepted","verifying","ready").contains(state);
+    }
+    private static boolean headquarters(boolean admin) {
+        return admin && !com.ruoyi.kangaroo.security.admin.AdminCityContext.limited();
+    }
+    private boolean headquartersHasCase(Map<String,Object> c) {
+        return c.get("handlerId")==null && !"pending".equals(c.get("status"))
+                && db.count("select count(*) from kg_mediation_log where case_id=:c and action='hq_takeover'",p("c",c.get("caseId")))>0;
+    }
+    private void requireFirstReviewer(Long uid,Map<String,Object> c,String role,boolean admin) {
+        if (headquarters(admin) && headquartersHasCase(c)) return;
+        assigned(uid,c,role);
+    }
     private void recordAdoption(Map<String,Object> c,Map<String,Object> body,String actor,String role,String note){
         require(body.get("adoptedVoteIds") instanceof List,"请逐条核定本轮评审意见");
         List<Long> selected=ids(body.get("adoptedVoteIds"));
@@ -293,7 +375,8 @@ import com.ruoyi.common.exception.ServiceException;
     /** Only the current independent handler (or available city leads before assignment) is notified. */
     private void notifyAssistance(Map<String,Object> c,long logId){
         Long assigned=KgJdbc.asLong(c.get("handlerId"));
-        List<Long> recipients=assigned==null?cityScope.leadsOf(id(c.get("storeId"))):Collections.singletonList(assigned);
+        List<Long> recipients=assigned!=null?Collections.singletonList(assigned)
+            :headquartersHasCase(c)?Collections.emptyList():cityScope.leadsOf(id(c.get("storeId")));
         boolean sent=false;
         for(Long recipient:new LinkedHashSet<>(recipients)){
             try{if(!"city".equals(role(recipient,c,false)))continue;}catch(ServiceException ignored){continue;}

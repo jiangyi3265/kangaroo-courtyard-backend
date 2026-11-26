@@ -152,7 +152,15 @@ public class KgStaffTaskService {
         List<Map<String,Object>> sample=new ArrayList<>();
         for(Map<String,Object> r:rows.subList(0,Math.min(20,rows.size())))
             sample.add(p("appUserId",r.get("appUserId"),"nickname",r.get("nickname"),"storeName",r.get("storeName"),"roleLabel",roleLabel(r.get("roleCode"))));
-        return p("count",rows.size(),"max",MAX_BROADCAST,"sample",sample);
+        return p("count",rows.size(),"max",MAX_BROADCAST,"sample",sample,"version",audienceVersion(rows));
+    }
+
+    private String audienceVersion(List<Map<String,Object>> rows) {
+        List<List<Object>> recipients = new ArrayList<>();
+        for (Map<String,Object> row : rows) {
+            recipients.add(Arrays.asList(row.get("grantId"), row.get("appUserId"), row.get("storeId"), row.get("roleCode")));
+        }
+        return org.apache.commons.codec.digest.DigestUtils.sha256Hex(JSON.toJSONString(recipients));
     }
 
     // ---------------------------------------------------------------- 列表
@@ -240,22 +248,18 @@ public class KgStaffTaskService {
     @Transactional(rollbackFor=Exception.class)
     public Map<String,Object> assign(Map<String,Object> body,String operator,Long adminId) {
         String title=required(body.get("title"),"任务标题",100),description=required(body.get("description"),"任务要求",3000);
-        String due=text(body.get("dueDate"));if(!due.isEmpty()&&(!KgJdbc.isDate(due)||LocalDate.parse(due).isBefore(LocalDate.parse(now().substring(0,10)))))throw new ServiceException("截止日期不能早于今天",422);
+        String due=text(body.get("dueDate"));
         String request=required(body.get("requestId"),"提交标识",64);if(!request.matches("[A-Za-z0-9_-]{16,64}"))throw new ServiceException("提交标识不正确",422);
         String mode=text(body.get("mode")).isEmpty()?"pick":text(body.get("mode"));
-        String roleCode=null,city=null;Long storeId=null;List<Map<String,Object>> targets;Set<Long> grants=new TreeSet<>();
+        String roleCode=null,city=null;Long storeId=null;Set<Long> grants=new TreeSet<>();
         if("pick".equals(mode)){
             if(!(body.get("grantIds") instanceof List))throw new ServiceException("请选择派给谁",422);
             for(Object o:(List<?>)body.get("grantIds"))grants.add(id(o));
             if(grants.isEmpty()||grants.size()>100)throw new ServiceException("每次点名1至100人；人多请用「发给全体员工」或「按岗位」",422);
-            targets=null;
         }else{
             if("role".equals(mode))roleCode=role(body.get("roleCode"));
             city=text(body.get("city")).isEmpty()?null:text(body.get("city"));
             storeId=text(body.get("storeId")).isEmpty()?null:id(body.get("storeId"));
-            targets=audienceRows(mode,roleCode,city,storeId);
-            if(targets.isEmpty())throw new ServiceException("没有符合条件的在职员工",422);
-            if(targets.size()>MAX_BROADCAST)throw new ServiceException("一次最多发给"+MAX_BROADCAST+"人（这次有"+targets.size()+"人），请按岗位或城市分开派发",422);
         }
         String key="stafftask:"+adminId+":"+request;
         String hash=DigestUtils.md5DigestAsHex(JSON.toJSONString(Arrays.asList(title,description,due,mode,roleCode,city,storeId,grants)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -264,16 +268,24 @@ public class KgStaffTaskService {
             if(old.isEmpty()||!hash.equals(old.get(0).get("requestHash")))throw new ServiceException("本次派发已处理，请刷新后核对",409);
             return p("taskIds",taskIds(old),"count",old.size(),"batchId",old.get(0).get("batchId"));
         }
-        long batchId=db.insert("kg_staff_task_batch",p("title",title,"scope",mode,"role_code",roleCode,"city",city,"store_id",storeId,"total",0,
-            "request_key",key,"create_by",operator,"create_time",now()));
-        if(targets==null){
+        if(!due.isEmpty()&&(!KgJdbc.isDate(due)||LocalDate.parse(due).isBefore(LocalDate.parse(now().substring(0,10)))))throw new ServiceException("截止日期不能早于今天",422);
+        List<Map<String,Object>> targets;
+        if("pick".equals(mode)){
             targets=new ArrayList<>();
             for(Long grantId:grants){
                 Map<String,Object> g=db.one("select g.grant_id,"+SCOPE+" store_id,g.app_user_id,g.role_code"+GRANTS+" where g.grant_id=:id and"+ACTIVE+" for update",p("id",grantId));
                 if(g==null)throw new ServiceException("所选员工的授权已变化，请重新选择",409);
                 targets.add(g);
             }
+        }else{
+            targets=audienceRows(mode,roleCode,city,storeId);
+            if(body.get("audienceVersion")!=null && !audienceVersion(targets).equals(body.get("audienceVersion")))
+                throw new ServiceException("收件人已变化，请核对最新名单后重新确认派发",409);
+            if(targets.isEmpty())throw new ServiceException("没有符合条件的在职员工",422);
+            if(targets.size()>MAX_BROADCAST)throw new ServiceException("一次最多发给"+MAX_BROADCAST+"人（这次有"+targets.size()+"人），请按岗位或城市分开派发",422);
         }
+        long batchId=db.insert("kg_staff_task_batch",p("title",title,"scope",mode,"role_code",roleCode,"city",city,"store_id",storeId,"total",0,
+            "request_key",key,"create_by",operator,"create_time",now()));
         List<Long> ids=new ArrayList<>();Set<String> recipients=new HashSet<>();
         for(Map<String,Object> g:targets){
             if(!recipients.add(g.get("storeId")+":"+g.get("appUserId")))continue;

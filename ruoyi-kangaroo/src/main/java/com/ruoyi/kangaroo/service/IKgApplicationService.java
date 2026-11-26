@@ -20,6 +20,12 @@ public interface IKgApplicationService
 
     KgApplication selectByAppId(Long appId);
 
+    /** 在当前事务内按真实报名的用户和岗位类型串行核对在岗状态。 */
+    void requireAvailablePosition(Long applicantId, Long appId, String jobType);
+
+    /** 在已有的入职或恢复事务内，关闭同一用户的其他待处理线下报名。 */
+    void closeOtherPendingPositions(Long applicantId, Long hiredAppId);
+
     /** 取申请，不存在则抛业务异常 */
     KgApplication requireApplication(Long appId);
 
@@ -46,6 +52,15 @@ public interface IKgApplicationService
     int withdraw(Long appId, OperatorDTO operator);
 
     /** 用户选择面试时段 */
+    java.util.List<java.util.Map<String, Object>> interviewOffers(Long appId, OperatorDTO actor);
+
+    void offerInterview(Long appId, OperatorDTO actor, java.util.Map<String, Object> body);
+
+    void removeInterviewOffer(Long appId, Long offerId, OperatorDTO actor);
+
+    KgInterview chooseInterviewOffer(Long appId, Long offerId, OperatorDTO actor);
+    KgInterview chooseInterviewOffer(Long appId, Long offerId, OperatorDTO actor, Integer capacity);
+
     KgInterview bookInterview(Long appId, Long slotId, OperatorDTO operator);
 
     /** 用户申请改期：换一个开放时段，原时段还回可约池 */
@@ -62,6 +77,9 @@ public interface IKgApplicationService
     int signContract(Long appId, OperatorDTO operator);
 
     // ---------- 门店 / 后台侧 ----------
+
+    /** 这份义工招聘的发布商家账号，只返回当前仍在本店有效授权的合作商家。 */
+    Long volunteerPublisher(KgApplication app);
 
     /** 审核报名：pass=true 通过，false 驳回（驳回必须给原因） */
     int audit(Long appId, boolean pass, String reason, OperatorDTO operator);

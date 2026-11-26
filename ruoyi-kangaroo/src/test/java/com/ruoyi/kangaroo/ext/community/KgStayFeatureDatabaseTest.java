@@ -117,6 +117,8 @@ class KgStayFeatureDatabaseTest {
         com.ruoyi.kangaroo.ext.pay.KgPayService pay=new com.ruoyi.kangaroo.ext.pay.KgPayService();
         com.ruoyi.kangaroo.config.KangarooProperties props=new com.ruoyi.kangaroo.config.KangarooProperties();props.setPayMode("mock");
         org.springframework.test.util.ReflectionTestUtils.setField(pay,"db",db);org.springframework.test.util.ReflectionTestUtils.setField(pay,"properties",props);
+        org.springframework.test.util.ReflectionTestUtils.setField(pay,"listeners", Arrays.asList(
+                new com.ruoyi.kangaroo.ext.stay.KgStayOrderService(), new KgActivityService()));
         String no="Pstaygate"+java.util.UUID.randomUUID().toString().replace("-","").substring(0,14);
         db.insert("kg_pay_order",p("pay_no",no,"biz_type","stay_order","biz_id",1L,"app_user_id",99301L,"store_id",1L,"amount",100L,"description","隔离测试","channel","mock","status","pending","del_flag","0"));
         assertEquals(423,assertThrows(ServiceException.class,()->pay.prepay(no,99301L)).getCode());

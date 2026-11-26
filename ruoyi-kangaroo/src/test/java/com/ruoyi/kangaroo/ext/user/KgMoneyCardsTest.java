@@ -2,6 +2,7 @@ package com.ruoyi.kangaroo.ext.user;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.community.KgCommunityFeature;
 import com.ruoyi.kangaroo.ext.community.KgPostService;
 import java.math.BigDecimal;
 import java.util.Collections;
@@ -20,6 +21,10 @@ class KgMoneyCardsTest
     private KgHomeService home(KgJdbc db)
     {
         KgHomeService service = new KgHomeService();
+        for (String feature : new String[]{KgCommunityFeature.RECRUITMENT_KEY, KgCommunityFeature.STAY_KEY})
+        {
+            when(db.one(contains("from sys_config"), eq(p("k", feature)))).thenReturn(p("configValue", "true"));
+        }
         KgCityService cities = mock(KgCityService.class);
         when(cities.businessCity("验收城")).thenReturn("验收城");
         ReflectionTestUtils.setField(service, "db", db);
@@ -65,7 +70,7 @@ class KgMoneyCardsTest
             KgJdbc db = mock(KgJdbc.class);
             when(db.list(anyString(), anyMap())).thenAnswer(call -> {
                 String sql = call.getArgument(0);
-                return sql.contains("from kg_activity where") ? Collections.singletonList(p("activityId", 29L, "feeFen", fee)) : Collections.emptyList();
+                return sql.contains("from kg_activity a where") ? Collections.singletonList(p("activityId", 29L, "feeFen", fee)) : Collections.emptyList();
             });
             Map<String, Object> result = home(db).match(null, p("city", "验收城", "budget", 0));
             Map<String, Object> card = ((List<Map<String, Object>>) result.get("activities")).get(0);

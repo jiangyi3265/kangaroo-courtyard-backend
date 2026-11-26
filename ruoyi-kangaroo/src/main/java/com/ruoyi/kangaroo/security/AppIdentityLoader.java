@@ -50,6 +50,7 @@ public class AppIdentityLoader
         {
             cityLeads.expand(userId, result);
         }
+        if (cityGrants != null) cityGrants.expandRecruitment(userId, result);
         return result;
     }
 

@@ -590,12 +590,17 @@ public class KgWalletService
         {
             throw new ServiceException("缺少幂等键", 422);
         }
-        Map<String, Object> old = db.one("select withdraw_no, status from kg_wallet_withdraw where app_user_id = :u and idem_key = :k", p("u", uid, "k", idem));
+        long amount = num(b.get("amountFen"));
+        Map<String, Object> old = db.one("select withdraw_no, amount_fen from kg_wallet_withdraw where app_user_id = :u and idem_key = :k", p("u", uid, "k", idem));
         if (old != null)
         {
+            if (num(old.get("amountFen")) != amount)
+            {
+                throw new ServiceException("这笔申请已按原金额提交，请到钱包首页的结算记录核对", 409);
+            }
             Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("withdrawNo", old.get("withdrawNo"));
-            m.put("message", "结算申请已提交");
+            m.put("message", "这笔申请已提交，可在结算记录查看进度");
             return m;
         }
         // 结算是资金动作：短信通道开着、且本人绑过手机号时，必须先过一次验证码。
@@ -609,7 +614,6 @@ public class KgWalletService
                 sms.verify(phone, "withdraw", str(b.get("code")));
             }
         }
-        long amount = num(b.get("amountFen"));
         long avail = balance(uid).get("available");
         // 设计约定（m6 3.7）：单笔 ¥10–¥50,000；同一账号同时只能有 1 笔在途（上面已锁了收款账户行，并发申请在这里串行）
         if (amount < WITHDRAW_MIN_FEN || amount > WITHDRAW_MAX_FEN)

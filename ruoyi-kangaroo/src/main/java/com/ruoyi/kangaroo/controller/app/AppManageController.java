@@ -262,6 +262,10 @@ public class AppManageController
     }
 
     @AppAuth
+    @PostMapping("/tasks/{taskId}/complete")
+    public AjaxResult complete(@PathVariable Long taskId){return AjaxResult.success(tasks.submitCompleted(taskId));}
+
+    @AppAuth
     @PostMapping("/tasks/{taskId}/unclaim")
     public AjaxResult unclaim(@PathVariable Long taskId)
     {

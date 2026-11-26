@@ -1,7 +1,6 @@
 package com.ruoyi.kangaroo.controller.app;
 
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.Map;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -117,7 +116,7 @@ public class AppWerewolfController
         limiter.check("werewolf:voice", String.valueOf(AppUserContext.getUserId()), 20, 60, "语音发送较多，请稍后再试");
         if (file.getSize() > 700_000) throw new ServiceException("语音文件不能超过700KB", 400);
         byte[] bytes = file.getBytes();
-        String mime = audioMime(bytes);
+        String mime = GameVoiceClip.audioMime(bytes);
         return AjaxResult.success(games.audio(code, AppUserContext.require(), WerewolfEngine.map(
                 "requestId", requestId, "phaseToken", phaseToken, "duration", duration), bytes, mime));
     }
@@ -127,21 +126,8 @@ public class AppWerewolfController
     public ResponseEntity<byte[]> voiceData(@PathVariable("code") String code, @PathVariable("id") String id)
     {
         String value = games.audioData(code, id, AppUserContext.getUserId());
-        int at = value.indexOf(';');
-        return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "private, no-store")
-                .header("X-Content-Type-Options", "nosniff").contentType(MediaType.parseMediaType(value.substring(0, at)))
-                .body(Base64.getDecoder().decode(value.substring(at + 1)));
+        return GameVoiceClip.response(value);
     }
 
-    private String audioMime(byte[] b)
-    {
-        if (b.length >= 12)
-        {
-            if ((b[0] == 'I' && b[1] == 'D' && b[2] == '3') || ((b[0] & 255) == 255 && (b[1] & 224) == 224)) return "audio/mpeg";
-            if (b[0] == 0x1a && b[1] == 0x45 && b[2] == (byte) 0xdf && b[3] == (byte) 0xa3) return "audio/webm";
-            if (b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p') return "audio/mp4";
-            if (b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'A') return "audio/wav";
-        }
-        throw new ServiceException("录音格式不支持，请重新录制", 400);
-    }
+
 }

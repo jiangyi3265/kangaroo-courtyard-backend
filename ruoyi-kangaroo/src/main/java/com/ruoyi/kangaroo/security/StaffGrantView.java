@@ -36,6 +36,9 @@ public class StaffGrantView implements Serializable
 
     /** 切换后的城市负责人：本城全部门店都有全部权限（CityLeadScope 算的）。小程序看到它才开完整工作台，老后端不给这个字段 */
     private Boolean fullAccess;
+    private Boolean sharedRecruitment;
+    public Boolean getSharedRecruitment() { return sharedRecruitment; }
+    public void setSharedRecruitment(Boolean value) { sharedRecruitment = value; }
 
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }

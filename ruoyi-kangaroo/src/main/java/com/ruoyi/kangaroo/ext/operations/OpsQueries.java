@@ -25,7 +25,7 @@ public class OpsQueries {
     public List<Map<String,Object>> observed(long uid,String month){
         YearMonth m=month(month);List<Map<String,Object>> out=new ArrayList<>();List<Map<String,Object>> cities=scope.observerCities(uid);if(cities.isEmpty())return out;
         List<Long> ids=new ArrayList<>();for(Map<String,Object> c:cities)ids.add(number(c.get("cityId")));
-        for(Map<String,Object> row:db.list("select report_id,owner_id,owner_name,city_id,city_name,role_code,biz_date,status,submitted_at,store_ids from kg_ops_daily where city_id in (:c) and biz_date>=:f and biz_date<:t order by biz_date desc,report_id",p("c",ids,"f",m.atDay(1).toString(),"t",m.plusMonths(1).atDay(1).toString())))if(scope.canObserve(uid,row))out.add(row);return out;
+        for(Map<String,Object> row:db.list("select report_id,owner_id,owner_name,city_id,city_name,role_code,stand_in,biz_date,status,submitted_at,store_ids from kg_ops_daily where city_id in (:c) and biz_date>=:f and biz_date<:t order by biz_date desc,report_id",p("c",ids,"f",m.atDay(1).toString(),"t",m.plusMonths(1).atDay(1).toString())))if(scope.canObserve(uid,row))out.add(row);return out;
     }
     public Map<String,Object> issues(Long city,String status,Integer page){
         return issues(city,status,page,null,null);

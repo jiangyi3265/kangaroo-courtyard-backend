@@ -63,7 +63,8 @@ public class KgStayGroupQrReminder
     }
 
     @Scheduled(cron = "${kangaroo.stay.group-qr-remind-cron:0 0 9 * * ?}")
-    public void daily()
+    public void daily() { com.ruoyi.kangaroo.ext.staff.CityLeadScope.withJobScope(this::scanDaily); }
+    private void scanDaily()
     {
         try
         {
@@ -107,6 +108,7 @@ public class KgStayGroupQrReminder
             }
             List<String> roles = com.ruoyi.kangaroo.ext.staff.RolePhase.isNew() ? ROLES_AFTER_SWITCH : ROLES;
             List<Map<String, Object>> people = db.list("select distinct g.app_user_id from kg_staff_grant g where g.store_id = :st and g.status = '0' "
+                    + (com.ruoyi.kangaroo.ext.staff.RolePhase.isNew() ? "and exists(select 1 from kg_app_user u where u.user_id=g.app_user_id and u.status='0' and u.del_flag='0') " : "")
                     + "and g.del_flag = '0' and g.role_code in (:roles) order by g.app_user_id", p("st", KgJdbc.asLong(s.get("storeId")), "roles", roles));
             // 本城按城市授权的小院主理人也要收到（这家店有门店授权或撤销记录的人以门店授权为准，已在上面）
             if (cityGrants != null)
@@ -117,10 +119,17 @@ public class KgStayGroupQrReminder
                     people.add(p("appUserId", uid));
                 }
             }
+            Long store = KgJdbc.asLong(s.get("storeId"));
+            boolean fallback = people.isEmpty() && com.ruoyi.kangaroo.ext.staff.RolePhase.isNew();
+            if (fallback) {
+                people = new java.util.ArrayList<>();
+                for (Long lead : support.coveredCityLeads(store)) people.add(p("appUserId",lead));
+            }
+            String route = fallback ? ROUTE+"?storeId="+store+"&stayId="+stayId+"&action=groupQr" : ROUTE;
             String text = content(str(s.get("stayName")), exp, expired, exp.isAfter(today));
             for (Map<String, Object> u : people)
             {
-                support.notifyStaff(KgJdbc.asLong(u.get("appUserId")), MessageCategory.SYSTEM, title, text, BIZ, stayId, ROUTE);
+                support.notifyStaff(KgJdbc.asLong(u.get("appUserId")), MessageCategory.SYSTEM, title, text, BIZ, stayId, route);
                 sent++;
             }
         }

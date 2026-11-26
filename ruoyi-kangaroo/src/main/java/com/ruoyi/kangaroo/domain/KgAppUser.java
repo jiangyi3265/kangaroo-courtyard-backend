@@ -30,6 +30,12 @@ public class KgAppUser extends BaseEntity
     @Excel(name = "昵称")
     private String nickname;
 
+    private String honoraryTitle;
+
+    public String getHonoraryTitle() { return honoraryTitle; }
+
+    public void setHonoraryTitle(String honoraryTitle) { this.honoraryTitle = honoraryTitle; }
+
     /** 头像 */
     private String avatar;
 

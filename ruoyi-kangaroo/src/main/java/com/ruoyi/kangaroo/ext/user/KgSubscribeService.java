@@ -142,9 +142,14 @@ public class KgSubscribeService
         String ticket=results==null?"":str(results.get("ticket"));
         Map<?,?> answers=results!=null&&results.get("results") instanceof Map?(Map<?,?>)results.get("results"):null;
         if(answers==null||!ticket.matches("[a-f0-9]{32}"))throw new ServiceException("请重新打开订阅提醒后授权",422);
-        Map<String,Object> receipt=db.one("select template_ids,used_time from kg_subscribe_consent where ticket=:t and app_user_id=:u and expires_time>now() for update",p("t",ticket,"u",userId));
+        Map<String,Object> receipt=db.one("select template_ids,used_time from kg_subscribe_consent where ticket=:t and app_user_id=:u "
+                + "and (used_time is not null or expires_time>now()) for update",p("t",ticket,"u",userId));
         if(receipt==null)throw new ServiceException("订阅授权已过期，请重新点击",422);
-        if(receipt.get("usedTime")!=null)return status(userId);
+        if(receipt.get("usedTime")!=null) {
+            Map<String,Object> recorded = status(userId);
+            recorded.put("alreadyRecorded", Boolean.TRUE);
+            return recorded;
+        }
         List<String> permitted=JSON.parseArray(str(receipt.get("templateIds")),String.class);
         long count=answers.keySet().stream().filter(k->permitted.contains(str(k))).count();
         if(count>3)throw new ServiceException("每次最多授权三类模板",422);

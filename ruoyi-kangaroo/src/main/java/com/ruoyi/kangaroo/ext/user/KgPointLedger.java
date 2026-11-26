@@ -86,7 +86,7 @@ public class KgPointLedger
     static final Map<String, String> KINDS = new LinkedHashMap<String, String>();
     static
     {
-        KINDS.put("volunteer", "换工换宿");
+        KINDS.put("volunteer", "换工");
         KINDS.put("task_assignee", "门店任务");
         KINDS.put("invite", "邀请朋友");
         KINDS.put("urgent", "加急投递");

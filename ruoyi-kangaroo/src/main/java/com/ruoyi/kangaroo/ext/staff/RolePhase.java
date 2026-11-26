@@ -27,6 +27,16 @@ public final class RolePhase
         return newPhase;
     }
 
+    public static boolean isCityLead(String role)
+    {
+        return isNew() && StaffRole.CITY_LEAD.equals(role);
+    }
+
+    public static boolean interviewOfferStaff(String role)
+    {
+        return StaffRole.MERCHANT.equals(role) || StaffRole.MANAGER.equals(role) || StaffRole.KEEPER.equals(role) || isCityLead(role);
+    }
+
     public static String code()
     {
         return newPhase ? NEW : LEGACY;

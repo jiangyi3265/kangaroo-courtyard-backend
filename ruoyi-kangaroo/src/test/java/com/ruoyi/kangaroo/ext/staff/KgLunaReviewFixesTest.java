@@ -66,6 +66,9 @@ class KgLunaReviewFixesTest
         ReflectionTestUtils.setField(service, "grants", grants);
         ReflectionTestUtils.setField(service, "tokens", tokens);
         ReflectionTestUtils.setField(service, "activities", activities);
+        com.ruoyi.kangaroo.ext.community.KgCommunityGuard guard=mock(com.ruoyi.kangaroo.ext.community.KgCommunityGuard.class);
+        when(guard.check(any())).thenReturn("pass");
+        ReflectionTestUtils.setField(service,"guard",guard);
         ReflectionTestUtils.setField(service, "configs", configs);
         when(cities.jobCity(anyString())).thenAnswer(i -> {
             String n = i.getArgument(0);
@@ -202,7 +205,7 @@ class KgLunaReviewFixesTest
     {
         when(db.page(anyString(), anyMap(), any(), any())).thenReturn(new HashMap<String, Object>(p("rows", Collections.emptyList(), "total", 0L)));
         service.serviceList(ctx(HOME_STORE, LUNA, StaffRole.MERCHANT_SERVICE), null, null, 1, 10);
-        verify(db).page(contains("bg.revoked_by = '" + OFF + "'"), anyMap(), any(), any());
+        verify(db).page(contains("coalesce(bg.revoked_by,'') = '" + OFF + "'"), anyMap(), any(), any());
     }
 
     // ------------------------------------------------------------------ 活动审核
@@ -257,9 +260,11 @@ class KgLunaReviewFixesTest
 
     @Test
     @SuppressWarnings("unchecked")
-    void cityLeadsNeverSeeAPhoneNumberInTheMessage()
+    void cityHeadsReceiveMaskedLegacyNoticesAndNoDuplicateNoticeWhenAManagerHandlesTheRequest()
     {
         String phone = "13812345678";
+        KgMerchantAgreements agreements = mock(KgMerchantAgreements.class);
+        ReflectionTestUtils.setField(service, "merchantAgreements", agreements);
         when(configs.selectConfigByKey(KgMerchantRequestService.ROUTING_KEY)).thenReturn("on");
         when(db.must(contains("from kg_store"), anyMap(), anyString())).thenReturn(p("storeId", MERCHANT_STORE, "storeName", "喜洲小院", "city", "大理"));
         when(db.one(contains("from kg_merchant_apply"), anyMap())).thenReturn(p("contactName", "阿杰", "phone", "13912345678"));
@@ -276,13 +281,19 @@ class KgLunaReviewFixesTest
         });
         Map<String, Object> form = new HashMap<String, Object>(p("requestType", "managed", "title", "代运营 联系我" + phone, "content", "需要代运营", "contactName", "阿杰", "contactPhone", "13912345678"));
 
-        service.merchantSubmit(ctx(MERCHANT_STORE, MERCHANT, StaffRole.MERCHANT), form);
+        StaffSupport.Ctx merchant = ctx(MERCHANT_STORE, MERCHANT, StaffRole.MERCHANT);
+        service.merchantSubmit(merchant, form);
+        verify(agreements).requireAccepted(any(StaffSupport.Ctx.class), eq("managed"));
+        verify(support, never()).notifyStaff(eq(LEAD), anyString(), anyString(), anyString(), anyString(), anyLong(), anyString());
+        verify(support).notifyStaff(eq(MANAGER), anyString(), eq("有商家需求待核实"), contains(phone), anyString(), anyLong(), anyString());
 
+        clearInvocations(support);
+        RolePhase.set(RolePhase.LEGACY);
+        service.merchantSubmit(merchant, form);
         ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
         verify(support).notifyStaff(eq(LEAD), anyString(), eq("本城有新的商家需求"), text.capture(), eq("merchant_request"), eq(500L), anyString());
         assertFalse(text.getValue().contains(phone), text.getValue());
         assertTrue(text.getValue().contains("喜洲小院"), text.getValue());
-        // 换工主理人要和商家联系，看得到原文（详情也是完整的）
-        verify(support).notifyStaff(eq(MANAGER), anyString(), eq("有商家需求待核实"), contains(phone), anyString(), anyLong(), anyString());
+        assertTrue(text.getValue().contains("[手机号已隐藏]"), text.getValue());
     }
 }

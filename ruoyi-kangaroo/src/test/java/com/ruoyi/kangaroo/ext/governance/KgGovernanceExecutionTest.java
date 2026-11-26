@@ -88,6 +88,37 @@ class KgGovernanceExecutionTest {
  void command(long uid,long cid,String action,Map<String,Object>body){run(()->service.command(uid,cid,action,body,false,""));}
  void ready(long cid){command(3,cid,"accept",p());command(3,cid,"verify",p("userStatement","用户说明住宿条件与约定存在差异","merchantStatement","店家解释临时调房但没有及时通知","evidenceList","已核对订单和双方照片","finding","双方对住宿安排存在理解差异，需要协商"));}
  void decide(long cid){command(3,cid,"decision",p("decision","店家需要解释并改善约定住宿条件","basis","结合订单约定和核验照片与双方陈述","measures","安排符合约定的房间并跟进确认","creditImpact","无影响","executeDeadline",Governance.now().plusDays(3),"juryAdopted",true,"juryReason","综合参考评审意见与真实证据"));}
+ @Test void headquartersTakesFirstReviewWithoutBypassingEitherParty() {
+     long c=create();
+     assertThrows(ServiceException.class,()->command(1,c,"hqTakeover",p()));
+     assertThrows(ServiceException.class,()->command(3,c,"hqTakeover",p()));
+     assertThrows(ServiceException.class,()->run(()->service.command(99L,c,"verify",p(),true,"admin:test")));
+     com.ruoyi.kangaroo.security.admin.AdminCityContext.set(Collections.singletonList(1L));
+     try { assertThrows(ServiceException.class,()->run(()->service.command(99L,c,"hqTakeover",p(),true,"admin:test"))); }
+     finally { com.ruoyi.kangaroo.security.admin.AdminCityContext.clear(); }
+     run(()->service.command(99L,c,"hqTakeover",p(),true,"admin:test"));
+     run(()->service.command(99L,c,"hqTakeover",p(),true,"admin:test"));
+     assertEquals("accepted",state(c));
+     assertEquals(Boolean.TRUE,service.detail(1L,c,false).get("hqHandling"));
+     assertThrows(ServiceException.class,()->command(3,c,"verify",p()));
+     assertThrows(ServiceException.class,()->run(()->service.command(99L,c,"decision",p(),true,"admin:test")));
+     run(()->service.command(99L,c,"verify",p("userStatement","当事人已经说明事件发生经过与时间","merchantStatement","商家已经提交当日情况与核实材料","evidenceList","订单与双方凭据","finding","根据当事人陈述核对了订单和情况"),true,"admin:test"));
+     run(()->service.command(99L,c,"decision",p("decision","同意调整原住宿安排并完成整改","basis","现场照片与双方记录能够相互印证","measures","安排符合约定的房间","creditImpact","无影响","executeDeadline",Governance.now().plusDays(1)),true,"admin:test"));
+     assertEquals("confirmation",state(c));
+     command(1,c,"confirm",p("accept",true));
+     assertEquals("confirmation",state(c));
+     command(2,c,"confirm",p("accept",false,"note","对于核实事实仍有异议，申请总部复核"));
+     assertEquals("appealed",state(c));
+     com.ruoyi.kangaroo.security.admin.AdminCityContext.set(Collections.singletonList(1L));
+     try {
+         assertTrue(assertThrows(ServiceException.class,()->run(()->service.command(99L,c,"hqReview",p("result",repeat("本城跟进调解结果。",5)),true,"admin:city"))).getMessage().contains("仅总部"));
+         assertTrue(assertThrows(ServiceException.class,()->run(()->service.command(99L,c,"reassign",p("handlerId",3,"note","此案已进入复核阶段"),true,"admin:city"))).getMessage().contains("仅总部"));
+     } finally { com.ruoyi.kangaroo.security.admin.AdminCityContext.clear(); }
+     assertEquals(true,service.detail(98L,c,true).get("canHqReview"));
+     run(()->service.command(98L,c,"hqReview",p("result",repeat("复核双方提交的材料与订单，维持原有决定。",2)),true,"admin:review"));
+     assertEquals("closed",state(c));
+     assertEquals(1,db.count("select count(*) from kg_mediation_log where case_id=:c and action='hq_takeover'",p("c",c)));
+ }
  String state(long c){return (String)db.one("select status from kg_mediation_case where case_id=:c",p("c",c)).get("status");}
  @Test void actualRecruitingShopAndCityOwnTheCase(){long c=create();assertEquals(2L,KgJdbc.asLong(service.detail(1L,c,false).get("storeId")));assertEquals("merchant",service.detail(2L,c,false).get("viewerRole"));assertEquals("city",service.detail(3L,c,false).get("viewerRole"));assertThrows(ServiceException.class,()->service.detail(4L,c,false));assertThrows(ServiceException.class,()->command(4,c,"accept",p()));}
  @Test void invalidAttachmentsRollbackWholeSubmission(){long a=app(1L);Map<String,Object>b=body(1L,a);b.put("fileIds",Collections.singletonList(file(2L,false)));assertThrows(ServiceException.class,()->in(()->service.create(1L,b)));assertEquals(0,db.count("select count(*) from kg_mediation_case",p()));}

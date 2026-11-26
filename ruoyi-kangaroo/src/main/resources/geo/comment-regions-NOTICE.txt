@@ -1,0 +1,9 @@
+IP geolocation by DB-IP (https://db-ip.com/).
+Source: DB-IP City Lite, November 2026
+https://download.db-ip.com/free/dbip-city-lite-2026-11.csv.gz
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+Official uncompressed CSV SHA-1: 254ef60b261cb4fb613362058b388a480d2a6b92
+Modified: omitted city names, coordinates and all other location detail except
+country and Chinese province; coalesced ranges and encoded a compact index
+with .dev/tools/build_comment_regions.py.

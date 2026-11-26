@@ -6,6 +6,7 @@
         <result property="userId"        column="user_id"         />
         <result property="openid"        column="openid"          />
         <result property="unionid"       column="unionid"         />
+        <result property="honoraryTitle" column="honorary_title" />
         <result property="nickname"      column="nickname"        />
         <result property="avatar"        column="avatar"          />
         <result property="phone"         column="phone"           />
@@ -26,7 +27,7 @@
 
     <!-- 详情/登录用：需要 openid 才能完成微信侧的身份绑定 -->
     <sql id="selectKgAppUserVo">
-        select user_id, openid, unionid, nickname, avatar, phone, real_name, gender, city, status,
+        select user_id, openid, unionid, nickname, honorary_title, avatar, phone, real_name, gender, city, status,
                register_time, last_login_time, last_login_ip, del_flag,
                create_by, create_time, update_by, update_time, remark
         from kg_app_user
@@ -34,7 +35,7 @@
 
     <!-- 列表用：openid/unionid 是微信侧唯一标识，后台列表页没有使用场景，不查出来就不会被批量导出 -->
     <sql id="selectKgAppUserListVo">
-        select user_id, nickname, avatar, phone, real_name, gender, city, status,
+        select user_id, nickname, honorary_title, avatar, phone, real_name, gender, city, status,
                register_time, last_login_time, last_login_ip, del_flag,
                create_by, create_time, update_by, update_time, remark
         from kg_app_user
@@ -130,6 +131,11 @@
             <if test="remark != null">remark = #{remark},</if>
             update_time = sysdate()
         </trim>
+        where user_id = #{userId} and del_flag = '0'
+    </update>
+
+    <update id="setHonoraryTitle">
+        update kg_app_user set honorary_title = #{title}, update_by = #{actor}, update_time = sysdate()
         where user_id = #{userId} and del_flag = '0'
     </update>
 

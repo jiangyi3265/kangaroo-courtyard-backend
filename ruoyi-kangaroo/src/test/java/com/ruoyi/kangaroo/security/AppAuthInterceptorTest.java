@@ -40,6 +40,28 @@ import com.ruoyi.common.exception.ServiceException;
  */
 class AppAuthInterceptorTest
 {
+    @org.junit.jupiter.api.Test
+    void crossStoreRecruitmentIsRemovedBeforeUnrelatedHandlersRun()
+    {
+        StaffGrantView home=new StaffGrantView();
+        home.setStoreId(5L); home.setRoleCode("manager"); home.setActive(true);
+        StaffGrantView shared=new StaffGrantView();
+        shared.setStoreId(6L); shared.setRoleCode("manager"); shared.setActive(true); shared.setSharedRecruitment(true);
+        AppLoginUser user=new AppLoginUser();
+        user.setStaffGrants(java.util.Arrays.asList(home,shared));
+        for (String path : new String[]{"/app/staff/team/switch","/app/staff/applications/23/audit","/app/staff/interview-slots",
+                "/app/staff/interviews/23/meeting","/app/staff/merchant-jobs/18","/app/message/list"}) {
+            org.junit.jupiter.api.Assertions.assertSame(user,AppAuthInterceptor.scopeSharedRecruitment(user,path));
+        }
+        for (String path : new String[]{"/app/manage/stores","/app/staff/insurance/apply","/app/staff/team/grant",
+                "/app/staff/team/revoke","/app/staff/workbench/metrics","/app/staff/stay/rooms","/app/staff/finance",
+                "/app/staff/dispatch/logs/export","/app/staff/online/tasks","/app/staff/applications/23/arbitrary","/app/community/user"}) {
+            AppLoginUser scoped=AppAuthInterceptor.scopeSharedRecruitment(user,path);
+            org.junit.jupiter.api.Assertions.assertEquals(java.util.Collections.singletonList(home),scoped.getStaffGrants(),path);
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(2,user.getStaffGrants().size(),"请求范围不能污染下次请求的身份");
+    }
+
     private AppAuthInterceptor interceptor;
 
     private AppTokenService tokenService;

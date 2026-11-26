@@ -28,6 +28,9 @@ public @interface AppAuth
     /** 明确开放合作商家；业务服务仍按记录所属门店及动作校验。 */
     boolean merchant() default false;
 
+    /** 员工保险只使用当前选中的身份和门店范围。 */
+    boolean staffInsurance() default false;
+
     boolean onlineStaff() default false;
 
     /** 明确开放商家服务人（默认拒绝）：开放的方法仍须按城市、记录所属门店和动作判权。 */

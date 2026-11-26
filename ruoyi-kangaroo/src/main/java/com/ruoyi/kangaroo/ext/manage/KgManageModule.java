@@ -163,7 +163,7 @@ public class KgManageModule implements ExtEntityContributor
                 .field(ExtField.of("appUserId", "执行人ID", "int").search("eq"))
                 .field(ExtField.of("nickname", "执行人", "text"))
                 .field(ExtField.of("source", "来源", "select").options("assigned:指定,claimed:认领"))
-                .field(ExtField.of("status", "状态", "select").options("pending:待接受,accepted:进行中,done:已验收,cancelled:已取消").search("eq"))
+                .field(ExtField.of("status", "状态", "select").options("pending:待接受,accepted:进行中,submitted:已提交验收,done:已验收,cancelled:已取消").search("eq"))
                 .field(ExtField.of("actualHours", "实际工时", "text"))
                 .field(ExtField.of("rating", "评分", "int"))
                 .field(ExtField.of("points", "积分", "int"))

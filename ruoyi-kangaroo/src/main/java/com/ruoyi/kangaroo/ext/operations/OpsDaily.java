@@ -24,22 +24,42 @@ public class OpsDaily {
 
     @Transactional(rollbackFor=Exception.class)
     public Map<String,Object> open(long uid,long city,String role,String requested){
+        return open(uid,city,role,requested,null);
+    }
+    @Transactional(rollbackFor=Exception.class)
+    public Map<String,Object> open(long uid,long city,String role,String requested,Boolean standIn){
         LocalDateTime now=now();LocalDate day=text(requested).isEmpty()?now.toLocalDate():date(requested);
         require(!day.isAfter(now.toLocalDate()),"不能填报未来日期");
-        Map<String,Object> own=scope.requireOwned(uid,city,role);
-        Map<String,Object> row=db.one("select * from kg_ops_daily where owner_id=:u and city_id=:c and role_code=:r and biz_date=:d for update",p("u",uid,"c",city,"r",role,"d",day.toString()));
+        Map<String,Object> own=standIn==null ? scope.requireOwned(uid,city,role) : scope.requireOwned(uid,city,role,standIn);
+        Map<String,Object> row=db.one("select * from kg_ops_daily where owner_id=:u and city_id=:c and role_code=:r and biz_date=:d and stand_in=:si for update",p("si",Boolean.TRUE.equals(own.get("standIn"))?1:0,"u",uid,"c",city,"r",role,"d",day.toString()));
         // A new historical report cannot truthfully reconstruct mutable stock/status at its old cutoff.
         require(row!=null||day.equals(now.toLocalDate()),"该历史日期没有预填快照，不能补造自动数据");
-        if(row!=null)scope.requireRead(uid,row);
-        if(row!=null&&("submitted".equals(row.get("status"))||number(row.get("finalData"))==1))return present(row,uid);
+        boolean changed = day.equals(now.toLocalDate()) && row != null && "draft".equals(row.get("status")) && Boolean.TRUE.equals(own.get("standIn"))
+                && OpsScope.changedStores(own,row);
+        if (row != null && !changed) {
+            scope.requireRead(uid,row);
+            if ("submitted".equals(row.get("status")) || number(row.get("finalData")) == 1) return present(row,uid);
+        }
+        // 往日的代岗草稿保留当时的门店范围：只补齐完整数据（例如 18:00 定时刷新漏跑），不按今天的职责改写。
+        List<Long> storeIds = row != null && !day.equals(now.toLocalDate()) && Boolean.TRUE.equals(own.get("standIn")) ? OpsScope.ids(row) : OpsScope.ids(own);
         LocalDateTime cutoff=now.isBefore(end(day))?now:end(day);
-        Map<String,Object> auto=metrics.daily(OpsScope.ids(own),role,day,cutoff);
+        Map<String,Object> auto=metrics.daily(storeIds,role,day,cutoff);
+        if (Boolean.TRUE.equals(own.get("standIn"))) auto.put("standIn",true);
+        if (row != null && Boolean.TRUE.equals(own.get("standIn"))) {
+            List<Object> history = new ArrayList<>();
+            Object prior = JSON.parseObject(text(row.get("autoJson"))).get("scopeHistory");
+            if (prior instanceof List) history.addAll((List<?>)prior);
+            if (changed) history.add(p("storeIds", OpsScope.ids(row), "revision", row.get("revision"), "replacedAt", now.format(DT)));
+            if (!history.isEmpty()) auto.put("scopeHistory", history);
+        }
         auto.put("snapshotGeneratedAt",now.format(DT));
         auto.put("lateSnapshot",now.isAfter(end(day).plusMinutes(5)));
-        List<Map<String,Object>> progress=targets.progress(city,role,uid,YearMonth.from(day),cutoff);
+        // 兼任时，个人目标属于实岗。代岗日报只展示地区团队目标。
+        long targetOwner = Boolean.TRUE.equals(own.get("standIn")) && !Boolean.TRUE.equals(scope.requireOwned(uid,city,role).get("standIn")) ? 0 : uid;
+        List<Map<String,Object>> progress=targets.progress(city,role,targetOwner,YearMonth.from(day),cutoff);
         Map<String,Object> form=row==null?forms.current(role):OpsForms.snapshot(row);
         String manual=row==null?"{}":text(row.get("manualJson"));
-        Map<String,Object> cols=p("owner_id",uid,"city_id",city,"role_code",role,"biz_date",day.toString(),"store_ids",JSON.toJSONString(OpsScope.ids(own)),"owner_name",own.get("ownerName"),"city_name",own.get("cityName"),"window_start",start(day).format(DT),"window_end",end(day).format(DT),"data_cutoff",cutoff.format(DT),"final_data",now.isBefore(end(day))?0:1,"auto_json",JSON.toJSONString(auto),"manual_json",manual,"progress_json",JSON.toJSONString(progress),"summary_text",summary(auto,JSON.parseObject(manual),progress,form),"update_time",now.format(DT));
+        Map<String,Object> cols=p("owner_id",uid,"city_id",city,"role_code",role,"biz_date",day.toString(),"store_ids",JSON.toJSONString(storeIds),"owner_name",own.get("ownerName"),"city_name",own.get("cityName"),"window_start",start(day).format(DT),"window_end",end(day).format(DT),"data_cutoff",cutoff.format(DT),"final_data",now.isBefore(end(day))?0:1,"auto_json",JSON.toJSONString(auto),"manual_json",manual,"progress_json",JSON.toJSONString(progress),"summary_text",summary(auto,JSON.parseObject(manual),progress,form),"update_time",now.format(DT));
         cols.put("form_json",JSON.toJSONString(form));
         long id;
         if(row==null){cols.put("create_time",now.format(DT));try{id=db.insert("kg_ops_daily",cols);}catch(org.springframework.dao.DuplicateKeyException e){throw new ServiceException("日报正在生成，请稍后重新打开",409);}}
@@ -47,16 +67,30 @@ public class OpsDaily {
         return present(db.one("select * from kg_ops_daily where report_id=:id",p("id",id)),uid);
     }
     Map<String,Object> load(long id,boolean lock){Map<String,Object> row=db.one("select * from kg_ops_daily where report_id=:id"+(lock?" for update":""),p("id",id));if(row==null)throw new ServiceException("日报不存在或无权查看",404);return row;}
-    public Map<String,Object> get(long uid,long id){Map<String,Object> row=load(id,false);scope.requireRead(uid,row);return present(row,uid);}
+    @Transactional(rollbackFor=Exception.class)
+    public Map<String,Object> get(long uid,long id){
+        Map<String,Object> row=load(id,false);
+        if (now().toLocalDate().toString().equals(text(row.get("bizDate"))) && number(row.get("ownerId")) == uid && "draft".equals(row.get("status")) && OpsScope.isStandIn(row)) {
+            for (Map<String,Object> own : scope.reportingDuties(uid)) {
+                if (Boolean.TRUE.equals(own.get("standIn")) && number(own.get("cityId"))==number(row.get("cityId"))
+                        && own.get("roleCode").equals(row.get("roleCode")) && OpsScope.changedStores(own,row))
+                    return open(uid,number(row.get("cityId")),text(row.get("roleCode")),text(row.get("bizDate")),true);
+            }
+        }
+        scope.requireRead(uid,row);
+        return present(row,uid);
+    }
+    public Map<String,Object> read(long uid,long id){Map<String,Object> row=load(id,false);scope.requireRead(uid,row);return present(row,uid);}
     public Map<String,Object> adminGet(long id){Map<String,Object> row=load(id,false);scope.requireAdminCity(number(row.get("cityId")),false);return present(row,null);}
 
     @SuppressWarnings("unchecked")
     private Map<String,Object> present(Map<String,Object> raw,Long uid){
         Map<String,Object> row=new LinkedHashMap<>(raw);row.put("auto",JSON.parseObject(text(row.remove("autoJson"))));row.put("manual",JSON.parseObject(text(row.remove("manualJson"))));row.put("progress",JSON.parseArray(text(row.remove("progressJson"))));row.put("storeIds",OpsScope.ids(raw));
         row.put("form",OpsForms.snapshot(raw));
-        row.put("editable",uid!=null&&number(row.get("ownerId"))==uid&&"draft".equals(row.get("status")));
+        row.put("editable",uid!=null&&"draft".equals(row.get("status"))&&scope.canFill(uid,raw,now().toLocalDate()));
         row.put("canSubmit",Boolean.TRUE.equals(row.get("editable"))&&number(row.get("finalData"))==1&&!now().isBefore(end(date(text(row.get("bizDate"))))));
         Map<String,Object> auto=(Map<String,Object>)row.get("auto"),manual=(Map<String,Object>)row.get("manual");
+        if (uid != null) auto.remove("scopeHistory");
         if("keeper".equals(row.get("roleCode"))){
             long revenue=0,expense=0;for(Object item:(List<?>)auto.get("business")){Map<?,?> field=(Map<?,?>)item;Object value=field.get("value");if(value==null)continue;if("今日平台营收".equals(field.get("label")))revenue=new BigDecimal(value.toString()).movePointRight(2).longValueExact();if("今日平台支出".equals(field.get("label")))expense=new BigDecimal(value.toString()).movePointRight(2).longValueExact();}
             row.put("totals",map("platformIncomeFen",revenue,"platformExpenseFen",expense,"offlineIncomeFen",number(manual.get("offlineIncomeFen")),"offlineExpenseFen",number(manual.get("offlineExpenseFen")),"totalIncomeFen",revenue+number(manual.get("offlineIncomeFen")),"totalExpenseFen",expense+number(manual.get("offlineExpenseFen"))));
@@ -65,7 +99,7 @@ public class OpsDaily {
     }
     @Transactional(rollbackFor=Exception.class)
     public Map<String,Object> save(long uid,long id,Map<String,Object> body,boolean submit){
-        Map<String,Object> row=load(id,true);if(number(row.get("ownerId"))!=uid)throw new ServiceException("只能填报本人日报",403);scope.requireRead(uid,row);
+        Map<String,Object> row=load(id,true);if(number(row.get("ownerId"))!=uid)throw new ServiceException("只能填报本人日报",403);if(!scope.canFill(uid,row,now().toLocalDate()))throw new ServiceException("这份日报的填报范围已变化，请核对当前授权",403);
         if(!"draft".equals(row.get("status")))throw new ServiceException("日报已提交，原始记录不可覆盖",409);
         if(!Objects.equals(KgJdbc.asLong(body.get("revision")),number(row.get("revision"))))throw new ServiceException("日报已刷新，请重新核对自动数据后保存",409);
         if(submit)require(number(row.get("finalData"))==1&&!now().isBefore(end(date(text(row.get("bizDate"))))),"18:00刷新完整数据后才能提交，请先刷新日报");
@@ -113,7 +147,7 @@ public class OpsDaily {
     }
     public List<Map<String,Object>> mine(long uid,String month){
         YearMonth m=month(text(month).isEmpty()?YearMonth.from(now()).toString():month);List<Map<String,Object>> out=new ArrayList<>();
-        for(Map<String,Object> row:db.list("select report_id,owner_id,city_id,city_name,role_code,biz_date,status,submitted_at,store_ids from kg_ops_daily where owner_id=:u and biz_date>=:f and biz_date<:t order by biz_date desc,report_id",p("u",uid,"f",m.atDay(1).toString(),"t",m.plusMonths(1).atDay(1).toString()))){try{scope.requireRead(uid,row);out.add(row);}catch(ServiceException e){if(e.getCode()==null||e.getCode()!=403)throw e;}}
+        for(Map<String,Object> row:db.list("select report_id,owner_id,city_id,city_name,role_code,stand_in,biz_date,status,submitted_at,store_ids from kg_ops_daily where owner_id=:u and biz_date>=:f and biz_date<:t order by biz_date desc,report_id",p("u",uid,"f",m.atDay(1).toString(),"t",m.plusMonths(1).atDay(1).toString()))){try{scope.requireRead(uid,row);out.add(row);}catch(ServiceException e){if(e.getCode()==null||e.getCode()!=403)throw e;}}
         return out;
     }
 }

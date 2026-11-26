@@ -6,6 +6,7 @@ import java.util.*;
 import java.nio.file.*;
 import java.io.*;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import org.springframework.jdbc.datasource.*;
@@ -18,6 +19,9 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.governance.KgMediationService;
+import com.ruoyi.kangaroo.security.StaffGrantView;
+import com.ruoyi.kangaroo.service.IKgStaffGrantService;
 import com.ruoyi.kangaroo.ext.staff.*;
 import com.ruoyi.kangaroo.ext.user.KgCityService;
 import com.ruoyi.kangaroo.security.admin.*;
@@ -29,6 +33,8 @@ class OperationsDatabaseTest {
     static com.ruoyi.kangaroo.mapper.KgMessageMapper messages;static KgJdbc db;static TransactionTemplate tx;static OpsScope scope;static OpsMetrics metrics;static OpsTargets targets;static OpsDaily daily;static OpsMonthly monthly;static OpsQueries queries;static OpsNotices notices;static OpsJobs jobs;static StaffSupport staff;
     static final long CITY=88001,OTHER=88002,KEEPER=89001,MANAGER=89002,LEAD=89003,STRANGER=89004,STORE=87001;
     static String previousRolePhase;
+    static KgMediationService mediation;
+    static IKgStaffGrantService staffGrants;
     @AfterAll static void restoreRolePhase(){if(previousRolePhase!=null)RolePhase.set(previousRolePhase);}
     @BeforeAll static void init()throws Exception{
         previousRolePhase=RolePhase.code();
@@ -40,7 +46,8 @@ class OperationsDatabaseTest {
         messages=new org.mybatis.spring.SqlSessionTemplate(new org.apache.ibatis.session.SqlSessionFactoryBuilder().build(cfg)).getMapper(com.ruoyi.kangaroo.mapper.KgMessageMapper.class);
         KgCityService city=mock(KgCityService.class);when(city.jobCity(anyString())).thenAnswer(i->i.getArgument(0));CityGrantScope grants=new CityGrantScope();wire(grants,"db",db,"cities",city);CityLeadScope leads=new CityLeadScope();wire(leads,"db",db,"cities",city,"cityGrants",grants);RolePhase.set("new");
         scope=new OpsScope();wire(scope,"db",db,"cityGrants",grants,"leads",leads);metrics=new OpsMetrics();wire(metrics,"db",db);targets=new OpsTargets();wire(targets,"db",db,"scope",scope,"metrics",metrics);OpsForms forms=new OpsForms();wire(forms,"db",db,"scope",scope);daily=new OpsDaily();wire(daily,"db",db,"scope",scope,"metrics",metrics,"targets",targets,"forms",forms);monthly=new OpsMonthly();wire(monthly,"db",db,"scope",scope,"metrics",metrics,"targets",targets);queries=new OpsQueries();wire(queries,"db",db,"scope",scope);
-        staff=mock(StaffSupport.class);notices=new OpsNotices();wire(notices,"db",db,"scope",scope,"monthly",monthly,"staff",staff,"tx",tx);jobs=new OpsJobs();wire(jobs,"db",db,"scope",scope,"daily",daily,"monthly",monthly,"notices",notices);
+        staffGrants=mock(IKgStaffGrantService.class);mediation=new KgMediationService();wire(mediation,"db",db,"opsScope",scope,"cityScope",leads,"grants",staffGrants);
+        staff=mock(StaffSupport.class);notices=new OpsNotices();wire(notices,"db",db,"scope",scope,"monthly",monthly,"staff",staff,"tx",tx);jobs=new OpsJobs();wire(jobs,"db",db,"scope",scope,"daily",daily,"monthly",monthly,"notices",notices,"mediation",mediation);
         db.update("insert into kg_city(city_id,name,full_name,status) values(88001,'测试甲市','测试甲市','0'),(88002,'测试乙市','测试乙市','0')",p());
         for(long id:Arrays.asList(KEEPER,MANAGER,LEAD,STRANGER))db.insert("kg_app_user",p("user_id",id,"openid","ops-fixture-"+id,"nickname","测试主理人"+id,"status","0","del_flag","0"));
         for(long id:Arrays.asList(STORE,87002L,87003L))db.insert("kg_store",p("store_id",id,"store_name","测试门店"+id,"city",id==87003?"测试乙市":"测试甲市","status","0","del_flag","0","op_type","merchant","create_time","2026-11-10 12:00:00"));
@@ -90,9 +97,61 @@ class OperationsDatabaseTest {
     @Test void monthEndSnapshotIsImmutableAndUsesOnlySubmittedActions(){at("2026-11-15T18:01:00");Map<String,Object> r=open(KEEPER,"keeper");tx.execute(s->daily.save(KEEPER,number(r.get("reportId")),p("revision",r.get("revision"),"manual",manual("keeper")),true));at("2026-12-01T00:06:00");Map<String,Object> m=tx.execute(s->monthly.generate("2026-11",CITY,"keeper",KEEPER));assertEquals(1,((Number)((Map<?,?>)m.get("summary")).get("submittedReports")).intValue());assertNotNull(monthly.get(LEAD,number(m.get("summaryId"))));code(403,()->monthly.get(STRANGER,number(m.get("summaryId"))));activity("open","2026-11-20 12:00:00",STORE);assertEquals(m.get("summary"),tx.execute(s->monthly.generate("2026-11",CITY,"keeper",KEEPER)).get("summary"));}
     @Test void reminderReceiptsAreIdempotentAndRollBackWithFailedDelivery(){assertTrue(notices.send(CITY,KEEPER,"test:one","测试通知","内容","ops_scope",CITY,"/pages/staff/operations"));assertFalse(notices.send(CITY,KEEPER,"test:one","测试通知","内容","ops_scope",CITY,"/pages/staff/operations"));verify(staff,times(1)).notifyStaffWithId(anyLong(),anyString(),anyString(),anyString(),anyString(),anyLong(),anyString());doThrow(new RuntimeException("simulated delivery failure")).when(staff).notifyStaffWithId(anyLong(),anyString(),anyString(),anyString(),anyString(),anyLong(),anyString());assertThrows(RuntimeException.class,()->notices.send(CITY,KEEPER,"test:two","测试通知","内容","ops_scope",CITY,"/pages/staff/operations"));assertEquals(0,db.count("select count(*) from kg_ops_notice where event_key='test:two'",p()));}
     @Test void optedOutRecipientIsNotReportedAsDelivered(){when(staff.notifyStaffWithId(anyLong(),anyString(),anyString(),anyString(),anyString(),anyLong(),anyString())).thenReturn(null);assertFalse(notices.send(CITY,KEEPER,"test:disabled","测试通知","内容","ops_scope",CITY,"/pages/staff/operations"));assertFalse(notices.send(CITY,KEEPER,"test:disabled","测试通知","内容","ops_scope",CITY,"/pages/staff/operations"));verify(staff,times(1)).notifyStaffWithId(anyLong(),anyString(),anyString(),anyString(),anyString(),anyLong(),anyString());}
-    @Test void schedulerPrefillsFinalizesAndSendsOneReminderPerStage(){jobs.tick(LocalDateTime.of(2026,11,15,17,29));assertEquals(0,db.count("select count(*) from kg_ops_daily",p()));jobs.tick(LocalDateTime.of(2026,11,15,17,30));jobs.tick(LocalDateTime.of(2026,11,15,17,31));assertEquals(3,db.count("select count(*) from kg_ops_daily",p()));assertEquals(3,db.count("select count(*) from kg_ops_notice",p()));at("2026-11-15T18:00:01");jobs.tick(daily.now());assertEquals(3,db.count("select count(*) from kg_ops_daily where final_data=1",p()));at("2026-11-15T18:30:00");jobs.tick(daily.now());jobs.tick(daily.now());assertEquals(6,db.count("select count(*) from kg_ops_notice",p()));}
+    @Test void schedulerPrefillsFinalizesAndSendsOneReminderPerStage(){
+        jobs.tick(LocalDateTime.of(2026,11,15,17,29));
+        assertEquals(0,db.count("select count(*) from kg_ops_daily",p()));
+        jobs.tick(LocalDateTime.of(2026,11,15,17,30));
+        jobs.tick(LocalDateTime.of(2026,11,15,17,31));
+
+        List<Map<String,Object>> reports=db.list("select report_id,owner_id,role_code,stand_in from kg_ops_daily order by owner_id,role_code",p());
+        List<String> duties=new ArrayList<>();
+        for(Map<String,Object> report:reports){
+            duties.add(report.get("ownerId")+":"+report.get("roleCode")+":"+OpsScope.isStandIn(report));
+        }
+        assertEquals(Arrays.asList(KEEPER+":keeper:false",MANAGER+":manager:false",LEAD+":keeper:true",LEAD+":manager:true",STRANGER+":keeper:false"),duties);
+        assertEquals(reports.size(),db.count("select count(*) from kg_ops_notice",p()));
+
+        at("2026-11-15T18:00:01");
+        jobs.tick(daily.now());
+        assertEquals(reports.size(),db.count("select count(*) from kg_ops_daily where final_data=1",p()));
+        at("2026-11-15T18:30:00");
+        jobs.tick(daily.now());
+        jobs.tick(daily.now());
+        assertEquals(2L*reports.size(),db.count("select count(*) from kg_ops_notice",p()));
+        for(Map<String,Object> report:reports){
+            long uid=number(report.get("ownerId")), id=number(report.get("reportId"));
+            for(String title:Arrays.asList("日报已预填","今日日报待提交")){
+                verify(staff,times(1)).notifyStaffWithId(eq(uid),eq("system"),eq(title),anyString(),eq("ops_daily"),eq(id),contains("reportId="+id));
+            }
+        }
+    }
     @Test void progressUsesChinaBusinessMonthBoundaries(){YearMonth m=YearMonth.of(2026,2);assertEquals(LocalDateTime.of(2026,1,31,18,0),monthStart(m));Map<String,Object> zero=progress(BigDecimal.TEN,BigDecimal.ZERO,m,monthStart(m),80,50);assertEquals("normal",zero.get("status"));assertEquals(28,zero.get("remainingDays"));Map<String,Object> end=progress(BigDecimal.TEN,new BigDecimal("8"),m,monthEnd(m),80,50);assertEquals("severe",end.get("status"));assertNull(end.get("dailyRequired"));assertEquals("not_applicable",progress(BigDecimal.TEN,null,m,monthEnd(m),80,50).get("status"));assertEquals(new BigDecimal("-2"),progress(BigDecimal.TEN,new BigDecimal("12"),m,monthEnd(m),80,50).get("missing"));}
-    @Test void exportsContainChineseAndDoNotCreateExcelFormulas()throws Exception{at("2026-11-15T18:01:00");Map<String,Object> r=open(KEEPER,"keeper");OpsExport export=new OpsExport();List<List<String>> rows=export.rows(r);rows.add(Arrays.asList("测试内容","=HYPERLINK(\"test\")"));for(int i=0;i<80;i++)rows.add(Arrays.asList("长文本测试",String.join("",Collections.nCopies(5,"主理人明日跟进任务，核对支出与日报。"))));byte[] excel=export.excel(rows),pdf=export.pdf(rows);try(XSSFWorkbook book=new XSSFWorkbook(new ByteArrayInputStream(excel))){boolean found=false;for(org.apache.poi.ss.usermodel.Row row:book.getSheetAt(0)){for(org.apache.poi.ss.usermodel.Cell cell:row){assertEquals(CellType.STRING,cell.getCellType());if(cell.getStringCellValue().startsWith("=HYPERLINK"))found=true;}}assertTrue(found);}try(PDDocument doc=Loader.loadPDF(pdf)){assertTrue(doc.getNumberOfPages()>1);String text=new PDFTextStripper().getText(doc);assertTrue(text.contains("每日工作报告"));assertTrue(text.contains("今日平台营收"),"Chinese metric label must be searchable");}Path dir=Paths.get("artifacts/operations-reports-20261115");Files.write(dir.resolve("report-test.xlsx"),excel);Files.write(dir.resolve("report-test.pdf"),pdf);}
+    @Test void exportsContainChineseAndDoNotCreateExcelFormulas(@TempDir Path dir)throws Exception{
+        at("2026-11-15T18:01:00");
+        Map<String,Object> report=open(KEEPER,"keeper");
+        OpsExport export=new OpsExport();
+        List<List<String>> rows=export.rows(report);
+        rows.add(Arrays.asList("测试内容","=HYPERLINK(\"test\")"));
+        for(int i=0;i<80;i++)rows.add(Arrays.asList("长文本测试",String.join("",Collections.nCopies(5,"主理人明日跟进任务，核对支出与日报。"))));
+        Path excel=Files.write(dir.resolve("report-test.xlsx"),export.excel(rows));
+        Path pdf=Files.write(dir.resolve("report-test.pdf"),export.pdf(rows));
+        try(InputStream stream=Files.newInputStream(excel);XSSFWorkbook book=new XSSFWorkbook(stream)){
+            boolean found=false;
+            for(org.apache.poi.ss.usermodel.Row row:book.getSheetAt(0)){
+                for(org.apache.poi.ss.usermodel.Cell cell:row){
+                    assertEquals(CellType.STRING,cell.getCellType());
+                    if(cell.getStringCellValue().startsWith("=HYPERLINK"))found=true;
+                }
+            }
+            assertTrue(found);
+        }
+        try(PDDocument doc=Loader.loadPDF(pdf.toFile())){
+            assertTrue(doc.getNumberOfPages()>1);
+            String text=new PDFTextStripper().getText(doc);
+            assertTrue(text.contains("每日工作报告"));
+            assertTrue(text.contains("今日平台营收"),"Chinese metric label must be searchable");
+        }
+    }
     @Test void personalMonthIncludesCityTargetsAndIsOnTime(){target("activities",0,CITY,"keeper",12);target("activities",KEEPER,CITY,"keeper",3);at("2026-12-01T00:06:00");Map<?,?> snap=(Map<?,?>)tx.execute(s->monthly.generate("2026-11",CITY,"keeper",KEEPER)).get("summary");assertEquals(2,((List<?>)snap.get("progress")).size());assertEquals(false,snap.get("lateSnapshot"));}
     @Test void cityOnlyGrantsSurviveAdministratorScope(){grant(KEEPER,null,CITY,"manager");AdminCityContext.set(Arrays.asList(CITY));List<Map<String,Object>> rows=queries.owners(CITY,"manager");assertTrue(rows.stream().anyMatch(r->number(r.get("ownerId"))==KEEPER));assertFalse(rows.stream().anyMatch(r->number(r.get("ownerId"))==STRANGER));}
     @Test void reportNoticesFollowSelectedIdentityAndStore(){Map<String,Object> r=open(KEEPER,"keeper");long id=number(r.get("reportId"));db.insert("kg_message",p("recipient_id",KEEPER,"mode","staff","category","system","title","日报预填","content","核对后提交","biz_type","ops_daily","biz_id",id,"route","/pages/staff/operations?reportId="+id,"read_flag","0","del_flag","0"));
@@ -118,7 +177,65 @@ class OperationsDatabaseTest {
 
     long issue(long store,String city,String created,String closed){return db.insert("kg_mediation_case",p("case_no",UUID.randomUUID().toString(),"request_key",UUID.randomUUID().toString(),"order_type","stay","order_id",1,"order_no","fixture-order","user_id",KEEPER,"store_id",store,"city",city,"initiator_id",KEEPER,"initiator_role","user","category","履约","narrative","测试事项","claims","核对","incident_at",created,"phone","13900000000","status",closed==null?"pending":"closed","accept_deadline",created,"create_time",created,"closed_at",closed));}
     @Test void issuesAggregateByPeriodAndOverdueNoticesReachOwnerAndCityLeadOnce(){
-        issue(STORE,"测试甲市","2026-11-01 12:00:00",null);issue(STORE,"测试甲市","2026-11-02 12:00:00","2026-11-03 12:00:00");issue(87003,"测试乙市","2026-11-01 12:00:00",null);AdminCityContext.set(Arrays.asList(CITY));Map<String,Object> query=queries.issues(null,"open",1,"2026-11-01","2026-11-15");Map<?,?> stats=(Map<?,?>)query.get("summary");assertEquals(2L,number(stats.get("total")));assertEquals(new BigDecimal("50.00"),stats.get("closureRate"));assertEquals(1L,number(query.get("total")));AdminCityContext.clear();at("2026-11-15T18:30:00");jobs.tick(daily.now());jobs.tick(daily.now());assertEquals(1,db.count("select count(*) from kg_ops_notice where recipient_id=:u and event_key like 'overdue:%'",p("u",KEEPER)));assertEquals(1,db.count("select count(*) from kg_ops_notice where recipient_id=:u and event_key like 'overdue:%'",p("u",LEAD)));verify(staff,times(1)).notifyStaffWithId(eq(LEAD),eq("system"),eq("异常处理逾期提醒"),contains("1 起"),eq("ops_scope"),eq(CITY),contains("role=city_lead"));
+        issue(STORE,"测试甲市","2026-11-01 12:00:00",null);
+        issue(STORE,"测试甲市","2026-11-02 12:00:00","2026-11-03 12:00:00");
+        issue(87003,"测试乙市","2026-11-01 12:00:00",null);
+        AdminCityContext.set(Arrays.asList(CITY));
+        Map<String,Object> query=queries.issues(null,"open",1,"2026-11-01","2026-11-15");
+        Map<?,?> stats=(Map<?,?>)query.get("summary");
+        assertEquals(2L,number(stats.get("total")));
+        assertEquals(new BigDecimal("50.00"),stats.get("closureRate"));
+        assertEquals(1L,number(query.get("total")));
+        AdminCityContext.clear();
+
+        at("2026-11-15T18:30:00");
+        jobs.tick(daily.now());
+        jobs.tick(daily.now());
+        String event="overdue:2026-11-15:";
+        List<String> receipts=new ArrayList<>();
+        for(Map<String,Object> row:db.list("select recipient_id,event_key from kg_ops_notice where event_key like 'overdue:%' order by recipient_id,event_key",p())){
+            receipts.add(row.get("recipientId")+"/"+row.get("eventKey"));
+        }
+        assertEquals(Arrays.asList(KEEPER+"/"+event+CITY+":keeper",LEAD+"/"+event+CITY+":city_lead",LEAD+"/"+event+CITY+":manager:standIn",STRANGER+"/"+event+OTHER+":keeper"),receipts);
+        String route="/pages/governance/mediation?mode=city&overdue=1&cityId="+CITY;
+        verify(staff,times(1)).notifyStaffWithId(eq(LEAD),eq("system"),eq("异常处理逾期提醒"),contains("1 起"),eq("ops_scope"),eq(CITY),eq(route));
+        verify(staff,times(1)).notifyStaffWithId(eq(LEAD),eq("system"),eq("异常处理逾期提醒"),contains("1 起"),eq("ops_scope"),eq(CITY),eq(route+"&dutyRole=manager"));
+        verify(staff).notifyStaffWithId(eq(KEEPER),eq("system"),eq("异常处理逾期提醒"),contains("1 起"),eq("ops_scope"),eq(CITY),eq("/pages/staff/operations?cityId="+CITY+"&role=keeper"));
+    }
+    private static StaffGrantView leadIdentity(Long store,Long city,String name){
+        StaffGrantView g=new StaffGrantView();
+        g.setStoreId(store);g.setCityId(city);g.setCity(name);g.setActive(true);g.setRoleCode("city_lead");return g;
+    }
+    @Test void cityOverdueQueueHonorsSelectedIdentityStandInAndRecusalBeforePagination(){
+        String identity="city:"+CITY+":city_lead";
+        grant(LEAD,null,OTHER,"city_lead");
+        when(staffGrants.loadActiveGrantViews(LEAD)).thenReturn(Arrays.asList(leadIdentity(null,CITY,"测试甲市"),leadIdentity(null,OTHER,"测试乙市"),leadIdentity(STORE,null,"测试甲市")));
+        String past="2000-01-01 12:00:00", future="2099-01-01 12:00:00";
+        for(int i=0;i<31;i++)issue(STORE,"测试甲市",past,null);
+        issue(STORE,"测试甲市",future,null);
+        issue(STORE,"测试甲市",past,future);
+        issue(87002,"测试甲市",past,null);
+        issue(87003,"测试乙市",past,null);
+        long own=issue(STORE,"测试甲市",past,null);
+        db.update("update kg_mediation_case set user_id=:u where case_id=:c",p("u",LEAD,"c",own));
+        Map<String,Object> second=mediation.cityCases(LEAD,CITY,"",identity,true,"",2);
+        assertEquals(32L,number(second.get("total")));
+        assertEquals(2,((List<?>)second.get("rows")).size());
+        assertEquals(34L,number(mediation.cityCases(LEAD,CITY,"",identity,false,"",1).get("total")));
+        assertEquals(31L,number(mediation.cityCases(LEAD,CITY,"manager","store:"+STORE+":city_lead",true,"",1).get("total")));
+        assertEquals(1L,number(mediation.cityCases(LEAD,CITY,"keeper",identity,true,"",1).get("total")));
+        code(403,()->mediation.cityCases(LEAD,OTHER,"",identity,true,"",1));
+        code(403,()->mediation.cityCases(LEAD,OTHER,"","store:"+STORE+":city_lead",true,"",1));
+        code(403,()->mediation.cityCases(LEAD,CITY,"","store:"+STORE+":merchant",true,"",1));
+        code(403,()->mediation.cityCases(LEAD,CITY,"",null,true,"",1));
+        grant(LEAD,87002L,null,"manager");
+        assertEquals(31L,number(mediation.cityCases(LEAD,CITY,"",identity,true,"",1).get("total")));
+        assertEquals(31L,mediation.countOverdueCityCases(LEAD,Arrays.asList(STORE,87002L),daily.now()));
+        issue(STORE,"测试甲市",daily.now().minusDays(7).format(DT),null);
+        assertEquals(31L,mediation.countOverdueCityCases(LEAD,Arrays.asList(STORE,87002L),daily.now()));
+        assertEquals(32L,mediation.countOverdueCityCases(LEAD,Arrays.asList(STORE,87002L),daily.now().plusSeconds(1)));
+        grant(MANAGER,STORE,null,"manager");
+        code(403,()->mediation.cityCases(LEAD,CITY,"manager",identity,true,"",1));
     }
     @Test void interviewResultRequiresFinishedInterviewAndCorrectStoreAndKeepsRetryDate(){
         long app=application("volunteer",87002L,"2026-11-15 12:00:00"),id=db.insert("kg_interview",p("app_id",app,"slot_id",1,"start_time","2026-11-15 10:00:00","end_time","2026-11-15 10:30:00","status","booked"));KgStaffInterviewService service=new KgStaffInterviewService();wire(service,"db",db,"support",staff);StaffSupport.Ctx ctx=new StaffSupport.Ctx();ctx.storeId=87002L;ctx.role="manager";ctx.me=mock(com.ruoyi.kangaroo.security.AppLoginUser.class);when(ctx.me.getUserId()).thenReturn(MANAGER);when(ctx.me.hasStoreAccess(anyLong())).thenReturn(true);

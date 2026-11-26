@@ -77,6 +77,19 @@ class KgBuddyPostRulesTest {
         verify(db).insert(eq("kg_post"), argThat(r -> "buddy".equals(r.get("kind")) && "female".equals(r.get("gender_limit")) && "run".equals(r.get("category"))));
     }
 
+    @Test void customCategoryOverridesInferenceAndCanBeFiltered() {
+        service.publish(7L, buddy("customCategory", "  观星  "));
+        verify(db).insert(eq("kg_post"), argThat(r -> "@观星".equals(r.get("category"))));
+        verify(guard).check("周六古城拼饭", "人均五十，吃完去洱海边散步", "", "观星");
+        when(db.list(startsWith("select p.category"), anyMap())).thenReturn(Collections.singletonList(p("category", "@观星")));
+        when(db.list(startsWith("select p.*"), anyMap())).thenReturn(Collections.singletonList(row("category", "@观星")));
+        Map<String,Object> result = service.buddies(7L, "全部城市", null, null, "@观星", false, null);
+        assertEquals("观星", ((Map<?,?>) result.get("categories")).get("@观星"));
+        assertEquals("观星", ((Map<?,?>)((List<?>)result.get("rows")).get(0)).get("categoryLabel"));
+        verify(db).list(argThat(q -> q.startsWith("select p.*") && q.contains("p.category = :cat")), argThat(params -> "@观星".equals(params.get("cat"))));
+        assertThrows(ServiceException.class, () -> service.publish(7L, buddy("customCategory", "全部")));
+    }
+
     @Test void buddyWithoutChoicesIsUnlimitedAndAutoCategorized() {
         service.publish(7L, buddy());
         verify(db).insert(eq("kg_post"), argThat(r -> "".equals(r.get("gender_limit")) && "meal".equals(r.get("category"))));
@@ -156,7 +169,7 @@ class KgBuddyPostRulesTest {
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<Map> ps = ArgumentCaptor.forClass(Map.class);
         verify(db).list(argThat((String q) -> q.startsWith("select p.*")), ps.capture());
-        verify(db).list(sql.capture(), argThat(m -> "female".equals(m.get("g"))));
+        verify(db, atLeastOnce()).list(sql.capture(), argThat(m -> "female".equals(m.get("g"))));
         assertTrue(sql.getValue().contains(" and p.gender_limit in ('', :g)"));
         assertEquals("female", ps.getValue().get("g"));
         List<Map<String, Object>> rows = (List<Map<String, Object>>) res.get("rows");
@@ -168,7 +181,7 @@ class KgBuddyPostRulesTest {
         assertEquals("跑步", rows.get(1).get("categoryLabel"));
         assertEquals(KgPostService.CATEGORY_LABEL, res.get("categories"));
         service.buddies(7L, "全部城市", null, null, null, false, "male");
-        verify(db).list(anyString(), argThat(m -> "male".equals(m.get("g"))));
+        verify(db).list(startsWith("select p.*"), argThat(m -> "male".equals(m.get("g"))));
     }
 
     @Test void buddiesWithoutOrWithUnknownGenderDoNotFilter() {
@@ -176,7 +189,7 @@ class KgBuddyPostRulesTest {
         for (String g : new String[] { null, "", "x", "FEMALE", "2" }) {
             service.buddies(7L, "大理", null, null, null, false, g);
         }
-        verify(db, times(5)).list(argThat(sql -> !sql.contains("gender_limit")), argThat(m -> !m.containsKey("g")));
+        verify(db, times(5)).list(argThat(sql -> sql.startsWith("select p.*") && !sql.contains("gender_limit")), argThat(m -> !m.containsKey("g")));
     }
 
     @SuppressWarnings("unchecked")

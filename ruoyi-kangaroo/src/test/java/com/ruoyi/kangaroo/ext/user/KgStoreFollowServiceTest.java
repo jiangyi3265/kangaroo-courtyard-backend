@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.community.KgCommunityFeature;
 import com.ruoyi.kangaroo.ext.staff.StaffSupport;
 
 /**
@@ -34,6 +35,13 @@ class KgStoreFollowServiceTest
     private final StaffSupport support = mock(StaffSupport.class);
     private final KgStoreFollowService follows = new KgStoreFollowService();
     private final KgUserHubService hub = new KgUserHubService();
+
+    private void pushNewJobs()
+    {
+        when(db.one(contains("from sys_config"), eq(KgJdbc.p("k", KgCommunityFeature.RECRUITMENT_KEY))))
+                .thenReturn(KgJdbc.p("configValue", "true"));
+        ReflectionTestUtils.invokeMethod(hub, "push", "instant");
+    }
 
     @BeforeEach
     void setup()
@@ -383,7 +391,7 @@ class KgStoreFollowServiceTest
         when(db.list(startsWith("select * from kg_job_subscribe"), anyMap())).thenReturn(Collections.singletonList(followSub()));
         when(db.list(startsWith("select j.job_id, j.title, j.city from kg_job j"), anyMap())).thenReturn(Collections.singletonList(row("jobId", 77L, "title", "咖啡师", "city", "平潭")));
         when(db.one(contains("select store_name from kg_store"), anyMap())).thenReturn(row("storeName", "平潭袋鼠小院"));
-        ReflectionTestUtils.invokeMethod(hub, "push", "instant");
+        pushNewJobs();
 
         // 只按门店匹配：不拼城市 / 类型 / 关键词条件，新岗位只要是这家店发的就推
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
@@ -409,7 +417,7 @@ class KgStoreFollowServiceTest
         when(db.list(startsWith("select j.job_id, j.title, j.city from kg_job j"), anyMap())).thenReturn(Arrays.asList(
                 row("jobId", 78L, "title", "摄影师", "city", "平潭"), row("jobId", 77L, "title", "咖啡师", "city", "平潭")));
         when(db.one(contains("select store_name from kg_store"), anyMap())).thenReturn(row("storeName", "平潭袋鼠小院"));
-        ReflectionTestUtils.invokeMethod(hub, "push", "instant");
+        pushNewJobs();
         verify(support).notifyUser(eq(9L), eq("system"), eq("你关注的门店有新岗位"), eq("你关注的「平潭袋鼠小院」发布了 2 个新岗位：摄影师 等"),
                 eq("job_subscribe"), eq(11L), eq("/pages/profile/follows?storeId=102"));
     }
@@ -420,7 +428,7 @@ class KgStoreFollowServiceTest
         Map<String, Object> sub = row("subId", 12L, "appUserId", 9L, "cities", "平潭", "jobTypes", "", "keyword", "", "createTime", "2026-10-01 00:00:00");
         when(db.list(startsWith("select * from kg_job_subscribe"), anyMap())).thenReturn(Collections.singletonList(sub));
         when(db.list(startsWith("select j.job_id, j.title, j.city from kg_job j"), anyMap())).thenReturn(Collections.singletonList(row("jobId", 77L, "title", "咖啡师", "city", "平潭")));
-        ReflectionTestUtils.invokeMethod(hub, "push", "instant");
+        pushNewJobs();
         verify(support).notifyUser(eq(9L), eq("system"), eq("有 1 个新机会符合你的订阅"), eq("咖啡师（平潭）"), eq("job_subscribe"), eq(12L), eq("/pages/jobs/detail?jobId=77"));
     }
 
@@ -429,7 +437,7 @@ class KgStoreFollowServiceTest
     {
         when(db.list(startsWith("select * from kg_job_subscribe"), anyMap())).thenReturn(Collections.singletonList(followSub()));
         when(db.one(contains("from kg_notify_pref"), anyMap())).thenReturn(row("enabled", "0"));
-        ReflectionTestUtils.invokeMethod(hub, "push", "instant");
+        pushNewJobs();
         verifyNoInteractions(support);
     }
 
@@ -449,7 +457,7 @@ class KgStoreFollowServiceTest
             return Long.valueOf(0L).equals(ps.get("after")) ? first : Long.valueOf(KgUserHubService.PUSH_BATCH).equals(ps.get("after")) ? second
                     : new ArrayList<Map<String, Object>>();
         });
-        ReflectionTestUtils.invokeMethod(hub, "push", "instant");
+        pushNewJobs();
         ArgumentCaptor<Map> ps = ArgumentCaptor.forClass(Map.class);
         verify(db, times(2)).list(startsWith("select * from kg_job_subscribe"), ps.capture());
         assertEquals(0L, ps.getAllValues().get(0).get("after"));

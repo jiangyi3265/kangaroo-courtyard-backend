@@ -19,6 +19,26 @@ import static org.mockito.Mockito.*;
 /** Exercise service entry points as well as HTTP permission guards. No database or external messages. */
 class KgApplicationHiringPermissionTest
 {
+    @Test void publisherReviewsOwnVolunteerJobAndReceivesNextStepWhenHostPasses()
+    {
+        for (String role : new String[] {"merchant", "manager"}) {
+            Fixture f = new Fixture(role,"approve");
+            long publisher = "merchant".equals(role) ? 2L : 88L;
+            when(f.db.one(contains("select g.app_user_id from kg_job j"),anyMap())).thenReturn(KgJdbc.p("appUserId",publisher));
+            f.call("approve",OperatorDTO.staff(2L,"审核人",10L));
+            assertEquals("review_passed",f.app.getStatus());
+            if ("manager".equals(role)) {
+                verify(f.messages).send(eq(88L),eq("staff"),anyString(),eq("义工报名审核通过"),anyString(),eq("application"),eq(1L),eq("/pages/staff/applications?appId=1&storeId=10"));
+            } else {
+                verify(f.messages,never()).send(eq(2L),eq("staff"),anyString(),anyString(),anyString(),anyString(),anyLong(),anyString());
+            }
+        }
+        Fixture other = new Fixture("merchant","approve");
+        when(other.db.one(contains("select g.app_user_id from kg_job j"),anyMap())).thenReturn(KgJdbc.p("appUserId",999L));
+        assertThrows(ServiceException.class,()->other.call("approve",OperatorDTO.staff(2L,"同店其他商家",10L)));
+        verifyNoInteractions(other.messages);
+    }
+
     @Test void onlineApplicantsCanBeApprovedOrRejectedByTheirOwnAuthorizedStoreRoles()
     {
         com.ruoyi.kangaroo.ext.staff.RolePhase.set("new");
@@ -185,6 +205,39 @@ class KgApplicationHiringPermissionTest
         assertNotNull(KgApplicationServiceImpl.onboardTooEarly(java.sql.Date.valueOf("2026-11-12"), today));
         assertEquals("预计到店日期是 2026-11-22，当天起才能确认到店；如提前到店，请先更新到店信息，再由门店核实确认",
                 KgApplicationServiceImpl.onboardTooEarly(java.sql.Date.valueOf("2026-11-22"), today));
+    }
+
+    @Test void onsiteApplicantsCannotAdvanceOrOnboardWhileAlreadyEmployed() {
+        for (String kind : Arrays.asList("volunteer","parttime","fulltime")) {
+            for (String action : Arrays.asList("onboard","confirm","approve")) {
+                Fixture f = new Fixture("manager",action);
+                f.app.setJobType(kind);
+                when(f.applications.activePosition(90L,1L)).thenReturn(8L);
+                assertThrows(ServiceException.class,()->f.call(action,OperatorDTO.staff(2L,"主理人",10L)));
+                verify(f.applications,never()).updateStatusWithCas(anyLong(),anyString(),anyString(),anyString());
+            }
+        }
+    }
+
+    @Test void onboardingClosesOtherPendingOfflineApplicationsAndReturnsReservedHeadcount() {
+        Fixture f = new Fixture("manager","onboard");
+        f.app.setJobType("parttime");
+        when(f.applications.activePosition(90L,1L)).thenReturn(null);
+        when(f.applications.pendingPositions(90L,1L)).thenReturn(Arrays.asList(2L,3L));
+        for (long id : new long[]{2,3}) {
+            KgApplication app = new KgApplication();
+            app.setAppId(id);app.setAppUserId(90L);app.setJobId(100L+id);app.setStoreId(10L+id);
+            String status = id==2 ? "submitted":"contract_signed";
+            app.setStatus(status);app.setJobType("fulltime");
+            when(f.applications.selectKgApplicationByAppId(id)).thenReturn(app);
+            when(f.applications.selectStatusForUpdate(id)).thenReturn(status);
+            when(f.applications.updateStatusWithCas(eq(id),eq(status),eq("terminated"),anyString())).thenReturn(1);
+        }
+        f.call("onboard",OperatorDTO.staff(2L,"换工主理人",10L));
+        assertEquals("onboarded",f.app.getStatus());
+        verify(f.applications).updateStatusWithCas(eq(2L),eq("submitted"),eq("terminated"),anyString());
+        verify(f.applications).updateStatusWithCas(eq(3L),eq("contract_signed"),eq("terminated"),anyString());
+        verify(f.jobs).decreaseHiredCount(103L);
     }
 
     @Test void onboardBeforeTheAgreedArrivalIsRefusedWithoutWriting()

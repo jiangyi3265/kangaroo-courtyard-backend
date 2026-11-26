@@ -159,7 +159,7 @@ public class KgPointsService
 
     static String note(int perDay, int reward, int cost, int profileReward, int reviewReward, int spendPerYuan, int guideReward)
     {
-        return "怎么得：" + (perDay > 0 ? "换工换宿完成后，每天得 " + perDay + " 积分" : "换工换宿积分暂时停发")
+        return "怎么得：" + (perDay > 0 ? "换工完成后，每天得 " + perDay + " 积分" : "换工积分暂时停发")
                 + "；门店任务验收 1 小时 " + KgPointLedger.TASK_PER_HOUR + " 积分（生日当天双倍）；"
                 + (reward > 0 ? "邀请的朋友完成第一次换工或线上任务，你得 " + reward + " 积分。" : "邀请奖励暂时停发。")
                 + (spendPerYuan > 0 ? "入住订单完成后，每消费 1 元得 " + spendPerYuan + " 积分（按实付减退款算）。" : "")
@@ -270,7 +270,7 @@ public class KgPointsService
         }
         if (perDay > 0)
         {
-            out.add(task("volunteer", "换工换宿", perDay + "积分/天", "换工完成后按天数发放", false, "volunteer"));
+            out.add(task("volunteer", "换工", perDay + "积分/天", "换工完成后按天数发放", false, "volunteer"));
         }
         return out;
     }
@@ -300,7 +300,7 @@ public class KgPointsService
     static List<Map<String, Object>> ruleRows(int perDay, int reward, int cost, int profileReward, int reviewReward, int spendPerYuan, int guideReward)
     {
         List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
-        out.add(rule("换工换宿", perDay > 0 ? "换工换宿完成后，每天获得 " + perDay + " 积分" : "换工换宿积分暂时停发"));
+        out.add(rule("换工", perDay > 0 ? "换工完成后，每天获得 " + perDay + " 积分" : "换工积分暂时停发"));
         out.add(rule("门店任务", "门店任务验收后，每小时获得 " + KgPointLedger.TASK_PER_HOUR + " 积分，生日当天双倍"));
         out.add(rule("邀请获得", reward > 0 ? "邀请的朋友完成第一次换工或线上任务，获得 " + reward + " 积分" : "邀请奖励暂时停发"));
         if (spendPerYuan > 0)
@@ -334,7 +334,7 @@ public class KgPointsService
     static List<Map<String, Object>> ways(int perDay, int reward, int cost)
     {
         List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
-        out.add(way("heart-handshake", "换工换宿", perDay > 0 ? perDay + "分/天" : "暂停"));
+        out.add(way("heart-handshake", "换工", perDay > 0 ? perDay + "分/天" : "暂停"));
         out.add(way("clipboard-check", "门店任务", KgPointLedger.TASK_PER_HOUR + "分/小时"));
         out.add(way("user-plus", "邀请朋友", reward > 0 ? reward + "分/人" : "暂停"));
         out.add(way("zap", "加急投递", "用" + cost + "分/次"));
@@ -478,7 +478,7 @@ public class KgPointsService
     public Map<String, Object> staffExtras(Long appId, String jobType, boolean canManage)
     {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
-        Map<String, Object> a = db.one("select status, arrival_date, stay_days, urgent_flag, urgent_time, volunteer_done_time, volunteer_days, volunteer_done_by "
+        Map<String, Object> a = db.one("select status, arrival_date, stay_days, onboard_time, offboard_time, urgent_flag, urgent_time, volunteer_done_time, volunteer_days, volunteer_done_by "
                 + "from kg_application where app_id = :a", p("a", appId));
         if (a == null)
         {
@@ -492,19 +492,20 @@ public class KgPointsService
         m.put("volunteerDone", volunteer && done);
         m.put("volunteerDays", done ? a.get("volunteerDays") : null);
         m.put("volunteerDoneText", volunteer && done ? doneText(KgJdbc.asStr(a.get("volunteerDoneBy")), KgPointLedger.num(a.get("volunteerDays"))) : "");
-        int max = volunteer ? maxDays(KgJdbc.asStr(a.get("arrivalDate")), (int) KgPointLedger.num(a.get("stayDays")), LocalDate.now()) : 0;
-        boolean canFinish = canManage && volunteer && !done && "onboarded".equals(status) && max > 0;
+        int max = volunteer ? creditableDays(a,jobType) : 0;
+        boolean canFinish = canManage && volunteer && !done && "onboarded".equals(status) && max > 0
+                && !partTimeEndConfirmed(appId, jobType, a);
         // 之前每天积分一律给后台配的数、提示语由页面自己拼（「系统按每天 N 积分发给 TA」）；现在计划在积分上线前就结束的换工
         // 确认完成也不发积分：每天积分给 0（确认弹窗就不会写「发多少积分」），提示语也由这里按情况给
         boolean beforeLaunch = canFinish && endedBeforeLaunch(KgJdbc.asStr(a.get("arrivalDate")), KgPointLedger.num(a.get("stayDays")), launchDate());
-        // 会员规则开着时 complete() 按会员口径发分（换工满 30 天 20 分、兼职 1 天 3 分 / 连续 3 天及以上 15 分），不按每天积分：
+        // 启用会员规则时按实际服务天数分档发放，每天积分给 0，页面显示服务对应的规则。
         // 这里每天积分给 0（确认弹窗就不写「给 TA 发 N 积分」），提示语照会员口径说
         boolean member = !beforeLaunch && memberRewards != null && memberRewards.enabled();
         int perDay = beforeLaunch || member ? 0 : ledger.volunteerPerDay();
         m.put("canFinishVolunteer", canFinish);
         m.put("volunteerMaxDays", max);
         m.put("volunteerPerDay", perDay);
-        m.put("volunteerFinishTip", canFinish ? (member ? memberFinishTip() : finishTip(beforeLaunch, perDay)) : "");
+        m.put("volunteerFinishTip", canFinish ? (member ? memberFinishTip(jobType) : finishTip(beforeLaunch, perDay)) : "");
         return m;
     }
 
@@ -520,10 +521,22 @@ public class KgPointsService
     }
 
     /** 员工端报名详情里「确认换工完成」的提示：上线前已结束的不计积分、运营暂停了换工积分、正常发积分三种说法 */
-    static String memberFinishTip()
+    private boolean partTimeEndConfirmed(Long appId, String jobType, Map<String, Object> application)
     {
+        return "parttime".equals(jobType) && application.get("offboardTime") != null
+                && db.count("select count(*) from kg_application a join kg_work_end_request e on e.app_id=a.app_id "
+                        + "where a.app_id=:id and e.state='approved' and e.decision_time<=now() "
+                        + "and a.onboard_time<=least(a.offboard_time,e.decision_time)", p("id", appId)) > 0;
+    }
+
+    static String memberFinishTip(String jobType)
+    {
+        if ("parttime".equals(jobType)) {
+            return "确认兼职完成时填写实际服务天数：1天3分，连续2天共6分，连续满3天共15分。"
+                    + "通过「工作结束」确认离岗的兼职会按入职和结束记录核算，只发一次。";
+        }
         return "换工结束（或提前离开）后，点「确认换工完成」填实际天数，积分按会员规则发：换工满 30 天得 20 分（不满 30 天不计分），"
-                + "单日兼职 3 分、连续 3 天及以上兼职 15 分；计划结束满 " + AUTO_FINISH_GRACE_DAYS + " 天、并且标记入职也满 " + ONBOARD_GRACE_DAYS
+                + "单日兼职 3 分、连续 2 天共 6 分、连续 3 天及以上共 15 分；计划结束满 " + AUTO_FINISH_GRACE_DAYS + " 天、并且标记入职也满 " + ONBOARD_GRACE_DAYS
                 + " 天还没确认的，系统按报名天数自动确认。";
     }
 
@@ -569,6 +582,8 @@ public class KgPointsService
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> finishVolunteer(StaffSupport.Ctx c, Long appId, Integer days)
     {
+        // 工作结束和积分同步也会锁用户。按相同顺序锁，避免门店和主理人同时结束时互相等待。
+        db.one("select user_id from kg_app_user where user_id=(select app_user_id from kg_application where app_id=:id) for update", p("id",appId));
         Map<String, Object> a = lockApplication(appId);
         if (a == null || !"0".equals(KgJdbc.asStr(a.get("delFlag"))) || c == null || c.storeId == null || !c.storeId.equals(KgJdbc.asLong(a.get("storeId"))))
         {
@@ -590,7 +605,13 @@ public class KgPointsService
         {
             throw new ServiceException("这段换工已经确认完成了", 409);
         }
-        int max = maxDays(KgJdbc.asStr(a.get("arrivalDate")), (int) KgPointLedger.num(a.get("stayDays")), LocalDate.now());
+        if (partTimeEndConfirmed(appId, KgJdbc.asStr(a.get("jobType")), a))
+            throw new ServiceException("这段兼职已确认结束，积分按已记录的服务天数核算",409);
+        if (db.count("select count(*) from kg_work_end_request where app_id=:id and state='pending'",p("id",appId)) > 0)
+            throw new ServiceException("请先处理工作结束步骤中的申请，再核算实际服务天数",409);
+        if ("merchant".equals(c.role) && a.get("offboardTime")==null && creditableDays(a) < KgPointLedger.num(a.get("stayDays")))
+            throw new ServiceException("提前结束请在工作结束步骤发起协商，由义工确认",409);
+        int max = creditableDays(a);
         if (max <= 0)
         {
             throw new ServiceException("换工还没到岗，不能确认完成", 409);
@@ -668,15 +689,31 @@ public class KgPointsService
         {
             return false;
         }
-        complete(a, (int) Math.min(stay, MAX_VOLUNTEER_DAYS), "system", null);
+        int days = creditableDays(a);
+        if (days <= 0) return false;
+        complete(a, days, "system", null);
         return true;
+    }
+
+    static int creditableDays(Map<String,Object> app) {
+        return creditableDays(app,KgJdbc.asStr(app.get("jobType")));
+    }
+    private static int creditableDays(Map<String,Object> app,String jobType) {
+        LocalDate until = KgMembershipPolicy.today();
+        String departure = KgJdbc.asStr(app.get("offboardTime"));
+        if (departure != null && departure.length() >= 10) {
+            LocalDate actual = LocalDate.parse(departure.substring(0,10));
+            if (actual.isBefore(until)) until = actual;
+        }
+        Object start = "parttime".equals(jobType) && app.get("onboardTime")!=null ? app.get("onboardTime") : app.get("arrivalDate");
+        return maxDays(KgJdbc.asStr(start), (int)KgPointLedger.num(app.get("stayDays")), until);
     }
 
     /** 锁住报名行，顺带带出岗位类型和名称（岗位行不加锁） */
     private Map<String, Object> lockApplication(Long appId)
     {
         Map<String, Object> a = appId == null ? null
-                : db.one("select app_id, app_user_id, store_id, job_id, status, del_flag, arrival_date, stay_days, onboard_time, volunteer_done_time "
+                : db.one("select app_id, app_user_id, store_id, job_id, status, del_flag, arrival_date, stay_days, onboard_time, offboard_time, volunteer_done_time "
                         + "from kg_application where app_id = :a for update", p("a", appId));
         if (a == null)
         {
@@ -715,13 +752,14 @@ public class KgPointsService
         }
         if (memberRewards != null && memberRewards.enabled()) {
             memberRewards.sync(uid);
-            int earned = KgMembershipPolicy.servicePoints(KgJdbc.asStr(a.get("jobType")), d);
+            int earned = (int)db.count("select coalesce(max(delta),0) from kg_point_entry where app_user_id=:u "
+                    + "and biz_type='m_service' and biz_id=:id",p("u",uid,"id",appId));
             messages.send(uid, "user", MessageCategory.SYSTEM, "服务已完成", "已确认完成" + d + "天服务" + (earned > 0 ? "，获得" + earned + "积分。" : "。") + "可以分享真实体验了。", "application", appId, reviewRoute(appId));
             return earned;
         }
         int perDay = ledger.volunteerPerDay();
         int points = d * perDay;
-        boolean awarded = ledger.award(uid, points, "换工换宿完成：" + a.get("title") + "（" + d + " 天）", "volunteer", appId);
+        boolean awarded = ledger.award(uid, points, "换工完成：" + a.get("title") + "（" + d + " 天）", "volunteer", appId);
         // 2026-10-16 内测反馈 2.0：完成消息顺带请 TA 评价这家店，点开直接进写评价页（之前进积分页，评价入口只在「我的」里，没人找得到）。
         // 门店手动确认（finishVolunteer）和系统自动完成都走这里；运营暂停了换工积分（每天 0 分）也照样发，只是不写积分。
         // 积分流水已经存在（awarded=false 且 points>0）说明这条通知发过了，不再重发。
@@ -730,7 +768,7 @@ public class KgPointsService
         {
             boolean reviewed = db.count("select count(*) from kg_review where biz_type = 'application' and biz_id = :a and app_user_id = :u",
                     p("a", appId, "u", uid)) > 0;
-            messages.send(uid, "user", MessageCategory.SYSTEM, "换工换宿已完成", completionText(awarded ? points : 0, reviewed),
+            messages.send(uid, "user", MessageCategory.SYSTEM, "换工已完成", completionText(awarded ? points : 0, reviewed),
                     "application", appId, reviewed ? "/pages/profile/index?s=3" : reviewRoute(appId));
         }
         invites.rewardInviter(uid, "volunteer", KgJdbc.asLong(a.get("storeId")), confirmedBy);
@@ -740,7 +778,7 @@ public class KgPointsService
     /** 换工完成消息正文：「换工换宿已完成，获得 N 积分。说说这家店怎么样？」；没发积分时不提积分，已评价过的不再问 */
     static String completionText(int points, boolean reviewed)
     {
-        return "换工换宿已完成" + (points > 0 ? "，获得 " + points + " 积分。" : "。") + (reviewed ? "" : "说说这家店怎么样？");
+        return "换工已完成" + (points > 0 ? "，获得 " + points + " 积分。" : "。") + (reviewed ? "" : "说说这家店怎么样？");
     }
 
     /** 写评价页（和「我的订单」里「去评价」按钮同一个地址） */

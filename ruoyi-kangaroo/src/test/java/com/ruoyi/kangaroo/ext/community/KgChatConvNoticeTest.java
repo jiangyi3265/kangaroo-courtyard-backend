@@ -108,8 +108,8 @@ class KgChatConvNoticeTest
             assertEquals("chat", m.get("cat"));
             assertEquals("/pages/community/chat?convId=12", m.get("r"));
         }
-        verify(db).update(argThat(q -> q.startsWith(INSERT) && q.contains(":f, now(), '0', now())")), argThat(m -> Long.valueOf(8).equals(m.get("u"))));
-        verify(db, times(2)).update(argThat(q -> q.startsWith(INSERT) && q.contains(":f, null, '0', now())")), anyMap());
+        verify(db).update(argThat(q -> q.startsWith(INSERT) && q.contains(":f, if(:f='1',0,1), now(), '0', now())")), argThat(m -> Long.valueOf(8).equals(m.get("u"))));
+        verify(db, times(2)).update(argThat(q -> q.startsWith(INSERT) && q.contains(":f, if(:f='1',0,1), null, '0', now())")), anyMap());
     }
 
     Map<String, Object> pick(Map<String, Object> m)

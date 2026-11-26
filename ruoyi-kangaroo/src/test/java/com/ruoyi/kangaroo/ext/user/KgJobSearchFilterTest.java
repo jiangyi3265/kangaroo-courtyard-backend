@@ -18,6 +18,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.community.KgCommunityFeature;
 
 /**
  * 岗位多条件筛选与新机会订阅推送的查询条件（不连库：KgJdbc 全部打桩，只看拼出来的 SQL 和参数）。
@@ -31,6 +32,13 @@ class KgJobSearchFilterTest
 {
     private KgUserHubService hub;
     private KgJdbc db;
+
+    private void pushNewJobs()
+    {
+        when(db.one(contains("from sys_config"), eq(KgJdbc.p("k", KgCommunityFeature.RECRUITMENT_KEY))))
+                .thenReturn(KgJdbc.p("configValue", "true"));
+        ReflectionTestUtils.invokeMethod(hub, "push", "instant");
+    }
 
     @BeforeEach
     void setUp()
@@ -187,7 +195,7 @@ class KgJobSearchFilterTest
             when(db.list(anyString(), anyMap())).thenReturn(new ArrayList<Map<String,Object>>());
             when(db.list(startsWith("select * from kg_job_subscribe"), anyMap())).thenReturn(Arrays.asList(sub));
             when(db.one(anyString(), anyMap())).thenReturn(null);
-            ReflectionTestUtils.invokeMethod(hub, "push", "instant");
+            pushNewJobs();
             ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
             verify(db, times(2)).list(sql.capture(), anyMap());
             String jobs = sql.getAllValues().get(1);
@@ -213,7 +221,7 @@ class KgJobSearchFilterTest
         // 没有通知偏好记录 = 默认开启（Mockito 对 Map 返回值默认给空 Map，会被当成"已关闭"）
         when(db.one(anyString(), anyMap())).thenReturn(null);
 
-        ReflectionTestUtils.invokeMethod(hub, "push", "instant");
+        pushNewJobs();
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<Map> ps = ArgumentCaptor.forClass(Map.class);
@@ -238,7 +246,7 @@ class KgJobSearchFilterTest
                 "jobTypes", "volunteer,parttime,fulltime", "keyword", "", "createTime", "2026-10-28 00:00:00");
         when(db.list(startsWith("select * from kg_job_subscribe"), anyMap())).thenReturn(Arrays.asList(sub));
         when(db.one(anyString(), anyMap())).thenReturn(null);
-        ReflectionTestUtils.invokeMethod(hub, "push", "instant");
+        pushNewJobs();
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<Map> params = ArgumentCaptor.forClass(Map.class);
         verify(db, times(2)).list(sql.capture(), params.capture());
@@ -274,7 +282,7 @@ class KgJobSearchFilterTest
         when(db.list(anyString(), anyMap())).thenReturn(new ArrayList<Map<String, Object>>());
         when(db.list(startsWith("select * from kg_job_subscribe"), anyMap())).thenReturn(Arrays.asList(sub));
         when(db.one(anyString(), anyMap())).thenReturn(null);
-        ReflectionTestUtils.invokeMethod(hub, "push", "instant");
+        pushNewJobs();
         ArgumentCaptor<Map> jps = ArgumentCaptor.forClass(Map.class);
         verify(db, times(2)).list(anyString(), jps.capture());
         assertEquals("%100\\%\\_\\\\%", jps.getAllValues().get(1).get("kw"));

@@ -9,6 +9,7 @@ import com.ruoyi.kangaroo.domain.KgApplication;
 import com.ruoyi.kangaroo.domain.KgJob;
 import com.ruoyi.kangaroo.dto.ApplicationSubmitDTO;
 import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.community.KgCommunityFeature;
 import com.ruoyi.kangaroo.mapper.*;
 import com.ruoyi.kangaroo.service.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -45,7 +46,11 @@ class KgRemoteApplicationTest
         job.setStatus("published"); job.setTitle("远程写作任务"); job.setCity("平潭");
         job.setHeadcount(50); job.setHiredCount(0); job.setMinDays(30);
         when(jobs.selectKgJobByJobId(18L)).thenReturn(job);
-        when(db.one(anyString(), anyMap())).thenReturn(KgJdbc.p("status", "0", "delFlag", "0"));
+        when(db.one(contains("from kg_store"), anyMap())).thenReturn(KgJdbc.p("status", "0", "delFlag", "0"));
+        when(db.one(contains("from kg_app_user where user_id"), anyMap())).thenReturn(KgJdbc.p("status", "0", "delFlag", "0"));
+        when(applications.activePosition(anyLong(), anyLong())).thenReturn(null);
+        when(db.one(contains("from sys_config"), eq(KgJdbc.p("k", KgCommunityFeature.RECRUITMENT_KEY))))
+                .thenReturn(KgJdbc.p("configValue", "true"));
         when(idempotency.tryAcquire(anyString(), anyString())).thenReturn(true);
         when(applications.insertKgApplication(any())).thenAnswer(call -> {
             call.getArgument(0, KgApplication.class).setAppId(91L); return 1;

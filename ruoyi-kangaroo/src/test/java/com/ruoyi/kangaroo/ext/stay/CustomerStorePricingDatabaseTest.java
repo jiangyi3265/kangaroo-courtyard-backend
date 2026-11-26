@@ -5,6 +5,11 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import java.util.*;
 import java.time.*;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.*;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.jdbc.datasource.*;
@@ -13,16 +18,29 @@ import com.ruoyi.kangaroo.ext.KgJdbc;
 import com.ruoyi.kangaroo.ext.user.KgCityService;
 import com.ruoyi.kangaroo.security.*;
 import com.ruoyi.kangaroo.controller.app.AppStayController;
+import com.ruoyi.common.exception.ServiceException;
+import com.ruoyi.kangaroo.config.KangarooProperties;
+import com.ruoyi.kangaroo.ext.pay.KgPayService;
+import com.zaxxer.hikari.HikariDataSource;
 
 class CustomerStorePricingDatabaseTest {
     static KgJdbc db;static TransactionTemplate tx;
+    private static HikariDataSource pool;
     KgStayBrowseService browse;KgBusinessBillService bills;
     LocalDate in=LocalDate.now().plusDays(2);
     static final String[] TYPES={"direct","partner","franchise","managed"};
     @BeforeAll static void init() {
         String name=System.getenv("KG_MEMBER_TEST_DB");assertNotNull(name);assertTrue(name.matches("kg_member_exec_[a-f0-9]{32}"));
-        DriverManagerDataSource ds=new DriverManagerDataSource("jdbc:mysql://127.0.0.1:3306/"+name+"?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai",System.getenv("KG_MEMBER_TEST_USER"),System.getenv("KG_TEST_DB_PASSWORD"));
-        db=new KgJdbc(ds);tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
+        pool = new HikariDataSource();
+        pool.setJdbcUrl("jdbc:mysql://127.0.0.1:3306/"+name+"?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai");
+        pool.setUsername(System.getenv("KG_MEMBER_TEST_USER"));
+        pool.setPassword(System.getenv("KG_TEST_DB_PASSWORD"));
+        pool.setMaximumPoolSize(4);
+        pool.setMinimumIdle(0);
+        db=new KgJdbc(pool);tx=new TransactionTemplate(new DataSourceTransactionManager(pool));
+    }
+    @AfterAll static void closePool() {
+        if (pool != null) pool.close();
     }
     @BeforeEach void setup() {
         for(String t:new String[]{"kg_business_withdrawal","kg_business_bill_log","kg_business_bill","kg_pay_order","kg_stay_order","kg_favorite","kg_stay_promo","kg_stay_calendar","kg_stay_room_type","kg_stay","kg_store"})db.update("delete from "+t,p());
@@ -44,6 +62,114 @@ class CustomerStorePricingDatabaseTest {
     long n(Map<String,Object> r,String k){return ((Number)r.get(k)).longValue();}
     @SuppressWarnings("unchecked") List<Map<String,Object>> rows(Map<String,Object> r,String k){return (List<Map<String,Object>>)r.get(k);}
     Map<String,Object> quote(long id,int nights,Long promo){return browse.quote(id,in.toString(),in.plusDays(nights).toString(),1,promo);}
+
+    private KgStayOrderService directBooking() {
+        db.update("update kg_stay set house_type='direct' where stay_id=1",p());
+        KangarooProperties config = new KangarooProperties();
+        config.setPayMode("mock");
+        KgPayService pay = new KgPayService();
+        ReflectionTestUtils.setField(pay,"properties",config);
+        ReflectionTestUtils.setField(pay,"db",db);
+        KgStayOrderService orders = new KgStayOrderService();
+        ReflectionTestUtils.setField(orders,"db",db);
+        ReflectionTestUtils.setField(orders,"browse",browse);
+        ReflectionTestUtils.setField(orders,"businessBills",bills);
+        ReflectionTestUtils.setField(orders,"pay",pay);
+        ReflectionTestUtils.setField(orders,"activitySelections",new KgStayActivitySelection());
+        return orders;
+    }
+
+    private long booker() {
+        return db.insert("kg_app_user",p("openid",UUID.randomUUID().toString(),"nickname","订房测试","status","0","del_flag","0"));
+    }
+
+    private Map<String,Object> bookingBody(Map<String,Object> q) {
+        return p("roomTypeId",1L,"checkIn",in.toString(),"checkOut",in.plusDays(7).toString(),
+                "guests",1,"guestName","测试旅人","guestPhone","13800000000",
+                "agreementVersion",((Map<?,?>)q.get("agreement")).get("version"),
+                "expectedPolicyKey",((Map<?,?>)q.get("policy")).get("key"),"expectedPayFen",q.get("payFen"),
+                "idemKey",UUID.randomUUID().toString());
+    }
+
+    @Test void directBookingChargesQuotedPriceReservesEveryNightAndReplaysOnce() {
+        KgStayOrderService orders = directBooking();
+        long uid = booker();
+        Map<String,Object> q = quote(1,7,null);
+        assertEquals(true,q.get("bookable"));
+        assertEquals(11900,n(q,"payFen"));
+        Map<String,Object> body = bookingBody(q);
+        Map<String,Object> first = tx.execute(s -> orders.create(uid,body));
+        Map<String,Object> again = tx.execute(s -> orders.create(uid,body));
+        assertNotEquals(Boolean.TRUE,first.get("recoveredOrder"));
+        assertEquals(Boolean.TRUE,again.get("recoveredOrder"));
+        Map<String,Object> changed = new HashMap<>(body);
+        changed.put("guestName","后来修改的入住人");
+        changed.put("expectedPayFen",99800L);
+        Map<String,Object> restored = tx.execute(s -> orders.create(uid,changed));
+        assertEquals(Boolean.TRUE,restored.get("recoveredOrder"));
+        assertEquals(first.get("orderNo"),restored.get("orderNo"));
+        assertEquals(11900L,n(restored,"payFen"));
+        assertEquals(body.get("guestName"),db.one("select guest_name from kg_stay_order where app_user_id=:u",p("u",uid)).get("guestName"));
+        assertEquals(first.get("orderNo"),again.get("orderNo"));
+        assertEquals(first.get("payNo"),again.get("payNo"));
+        assertEquals("pending_payment",first.get("status"));
+        assertEquals(7,db.count("select count(*) from kg_stay_calendar where room_type_id=1 and occupied=1",p()));
+        assertEquals(1,db.count("select count(*) from kg_stay_order where app_user_id=:u",p("u",uid)));
+        assertEquals(1,db.count("select count(*) from kg_pay_order where pay_no=:n and amount=11900 and channel='mock'",p("n",first.get("payNo"))));
+        assertEquals(1,db.count("select count(*) from kg_business_bill where kind='stay' and base_fen=11900 and fee_fen=0 and rate_bp=0",p()));
+    }
+
+    @Test void directBookingRejectsStaleQuoteAndSoldOutNightWithoutPartialInventory() {
+        KgStayOrderService orders = directBooking();
+        long uid = booker();
+        Map<String,Object> body = bookingBody(quote(1,7,null));
+        db.update("update kg_stay_room_type set base_price_fen=1900 where room_type_id=1",p());
+        ServiceException changed = assertThrows(ServiceException.class,() -> tx.execute(s -> orders.create(uid,body)));
+        assertEquals(409,changed.getCode());
+        assertTrue(changed.getMessage().contains("价格有变化"));
+        body.put("expectedPayFen",quote(1,7,null).get("payFen"));
+        db.insert("kg_stay_calendar",p("stay_id",1,"room_type_id",1,"stay_date",in.plusDays(4).toString(),"stock",1,"occupied",1));
+        assertEquals(false,quote(1,7,null).get("bookable"));
+        ServiceException soldOut = assertThrows(ServiceException.class,() -> tx.execute(s -> orders.create(uid,body)));
+        assertTrue(soldOut.getMessage().contains("不可订"));
+        assertEquals(1,db.count("select sum(occupied) from kg_stay_calendar where room_type_id=1",p()));
+        assertEquals(0,db.count("select count(*) from kg_stay_order where app_user_id=:u",p("u",uid)));
+        assertEquals(0,db.count("select count(*) from kg_pay_order where app_user_id=:u",p("u",uid)));
+        assertEquals(0,db.count("select count(*) from kg_business_bill",p()));
+    }
+
+    @Test void directBookingLastRoomCanOnlyBeReservedByOneGuest() throws Exception {
+        KgStayOrderService orders = directBooking();
+        db.update("update kg_stay_room_type set stock=1 where room_type_id=1",p());
+        Map<String,Object> q = quote(1,7,null);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CyclicBarrier start = new CyclicBarrier(2);
+        List<Future<Boolean>> attempts = new ArrayList<>();
+        try {
+            for (int i=0;i<2;i++) {
+                long uid = booker();
+                Map<String,Object> body = bookingBody(q);
+                attempts.add(pool.submit(()->{
+                    start.await(10,TimeUnit.SECONDS);
+                    try {
+                        tx.execute(s->orders.create(uid,body));
+                        return true;
+                    } catch (ServiceException soldOut) {
+                        assertTrue(soldOut.getMessage().contains("不可订") || soldOut.getMessage().contains("订满"));
+                        return false;
+                    }
+                }));
+            }
+            int booked=0;
+            for (Future<Boolean> attempt:attempts)
+                if (attempt.get(20,TimeUnit.SECONDS)) booked++;
+            assertEquals(1,booked);
+            assertEquals(7,db.count("select count(*) from kg_stay_calendar where room_type_id=1 and occupied=1",p()));
+            assertEquals(1,db.count("select count(*) from kg_stay_order",p()));
+            assertEquals(1,db.count("select count(*) from kg_pay_order",p()));
+            assertEquals(1,db.count("select count(*) from kg_business_bill",p()));
+        } finally { pool.shutdownNow(); }
+    }
 
     @Test void weeklyDisplaySumsDifferentWeekdaysAndDatedTotalsUseCalendarAndGuests() {
         db.update("update kg_stay_room_type set week_price_fen='1700,1800,1900,2000,2100,2200,2300',unit_label='床位'",p());

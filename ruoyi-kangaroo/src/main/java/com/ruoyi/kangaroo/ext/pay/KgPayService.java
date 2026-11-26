@@ -85,10 +85,20 @@ public class KgPayService
     {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("mode", mode());
-        m.put("enabled", acceptNew && (MODE_MOCK.equals(mode()) || (MODE_WECHAT.equals(mode()) && wechat.enabled())));
+        m.put("enabled", newPaymentsEnabled());
         if (MODE_WECHAT.equals(mode())) m.put("storeIds", wechat.storeIds());
         m.put("mock", MODE_MOCK.equals(mode()));
         return m;
+    }
+
+    private boolean newPaymentsEnabled()
+    {
+        return acceptNew && (MODE_MOCK.equals(mode()) || (MODE_WECHAT.equals(mode()) && wechat.enabled()));
+    }
+
+    public boolean acceptsStorePayment(Long storeId)
+    {
+        return newPaymentsEnabled() && (MODE_MOCK.equals(mode()) || (storeId != null && wechat.storeIds().contains(storeId)));
     }
 
     private void requireEnabled()

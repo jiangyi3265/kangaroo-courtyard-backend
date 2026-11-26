@@ -45,7 +45,20 @@ public class KgMembershipRewards {
         if(account==null||!"0".equals(account.get("status"))||!"0".equals(account.get("delFlag")))return;
         if(db.count("select count(*) from kg_member_restriction where app_user_id=:u and frozen='1'",p("u",uid))>0)return;
         String from=starts();
-        for(Map<String,Object> a:db.list("select a.app_id,a.store_id,a.volunteer_days,a.volunteer_done_by,j.job_type from kg_application a join kg_job j on j.job_id=a.job_id where a.app_user_id=:u and a.del_flag='0' and a.status in ('onboarded','completed') and a.volunteer_done_time>=:t and j.job_type in ('volunteer','parttime')",p("u",uid,"t",from))){
+        String completedServices = "select a.app_id,a.store_id,j.job_type,"
+                + "case when a.volunteer_done_time is not null then a.volunteer_days else "
+                + "least(coalesce(nullif(a.stay_days,0),2147483647),datediff(least(a.offboard_time,e.decision_time),a.onboard_time)+1) end volunteer_days,"
+                + "case when a.volunteer_done_time is not null then a.volunteer_done_by "
+                + "when e.initiator='merchant' then concat('staff:',e.proposed_by) "
+                + "when e.decided_by like 'merchant:%' or e.decided_by like 'manager:%' then concat('staff:',substring_index(e.decided_by,':',-1)) "
+                + "else e.decided_by end volunteer_done_by "
+                + "from kg_application a join kg_job j on j.job_id=a.job_id "
+                + "left join kg_work_end_request e on e.app_id=a.app_id and e.state='approved' "
+                + "where a.app_user_id=:u and a.del_flag='0' and a.status in ('onboarded','completed') "
+                + "and j.job_type in ('volunteer','parttime') and (a.volunteer_done_time>=:t or "
+                + "(j.job_type='parttime' and a.volunteer_done_time is null and e.decision_time between :t and now() "
+                + "and a.onboard_time<=least(e.decision_time,a.offboard_time)))";
+        for(Map<String,Object> a:db.list(completedServices,p("u",uid,"t",from))){
             long id=num(a.get("appId"));String type=str(a.get("jobType"));int days=(int)num(a.get("volunteerDays"));
             if(db.count("select count(*) from kg_point_entry where app_user_id=:u and biz_type='volunteer' and biz_id=:id",p("u",uid,"id",id))==0)ledger.award(uid,KgMembershipPolicy.servicePoints(type,days),"完成"+("volunteer".equals(type)?"换工":"兼职")+"服务（"+days+"天）","m_service",id);
             referral(uid,type,days,"m_ref_service",id,a.get("storeId"),str(a.get("volunteerDoneBy")));

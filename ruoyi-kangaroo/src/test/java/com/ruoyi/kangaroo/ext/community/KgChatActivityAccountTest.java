@@ -19,6 +19,7 @@ class KgChatActivityAccountTest {
     static final String ACCOUNT="select status, del_flag from kg_app_user where user_id=:u for update";
     static final String ACTIVITY="select activity_id, title, conv_id, app_user_id, city from kg_activity where activity_id = :a for update";
     @BeforeEach void setup(){
+        when(db.one(startsWith("select config_value from sys_config"),eq(p("k",KgCommunityFeature.GROUP_KEY)))).thenReturn(p("configValue","true"));
         ReflectionTestUtils.setField(service,"db",db);
         when(db.one(eq(ACCOUNT),anyMap())).thenReturn(p("status","0","delFlag","0"));
         when(db.one(eq(ACTIVITY),anyMap())).thenReturn(p("activityId",31L,"convId",12L,"appUserId",9L));

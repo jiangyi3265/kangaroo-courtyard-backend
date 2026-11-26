@@ -122,8 +122,9 @@ public class KgMerchantApplyService
         }
         Map<String, Object> body = b == null ? Collections.<String, Object>emptyMap() : b;
         String contact = need(body.get("contactName"), "联系人", 32);
-        String phone = text(body.get("phone")).replaceAll("[\\s-]", "");
-        if (!MOBILE.matcher(phone).matches())
+        boolean useVerifiedPhone = Boolean.TRUE.equals(body.get("useVerifiedPhone"));
+        String submittedPhone = text(body.get("phone")).replaceAll("[\\s-]", "");
+        if ((!useVerifiedPhone || !submittedPhone.isEmpty()) && !MOBILE.matcher(submittedPhone).matches())
         {
             throw new ServiceException("请填写 11 位手机号", 422);
         }
@@ -182,7 +183,6 @@ public class KgMerchantApplyService
         Map<String, Object> row = new LinkedHashMap<String, Object>();
         row.put("app_user_id", me);
         row.put("contact_name", contact);
-        row.put("phone", phone);
         row.put("city", city);
         row.put("store_type", storeType);
         row.put("store_name", storeName);
@@ -199,15 +199,20 @@ public class KgMerchantApplyService
         {
             throw new ServiceException("没有找到这个城市，请从列表里选择", 422);
         }
-        String verified = account == null || account.get("phoneVerifiedTime") == null ? "" : text(account.get("phone"));
-        if (verified.isEmpty())
+        String verified = text(account.get("phone"));
+        if (account.get("phoneVerifiedTime") == null || !MOBILE.matcher(verified).matches())
         {
-            throw new ServiceException("请先到「我的」验证手机号，再提交申请", 422);
+            throw new ServiceException("请先验证用于门店联系的手机号，再提交申请", useVerifiedPhone ? 428 : 422);
         }
-        if (!verified.equals(phone))
+        if (!submittedPhone.isEmpty() && !verified.equals(submittedPhone))
         {
             throw new ServiceException("请填写你验证过的手机号（" + MaskUtils.phone(verified) + "）", 422);
         }
+        if (useVerifiedPhone && !MaskUtils.phone(verified).equals(body.get("expectedPhoneMask")))
+        {
+            throw new ServiceException("已验证手机号已变化，请核对号码后重新提交", 409);
+        }
+        row.put("phone", verified);
         row.put("city", town);
         row.put("status", "new");
         row.put("follow_note", "");

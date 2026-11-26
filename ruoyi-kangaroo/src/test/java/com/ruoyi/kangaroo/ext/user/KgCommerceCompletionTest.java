@@ -14,8 +14,10 @@ import org.springframework.test.util.ReflectionTestUtils;
 import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.kangaroo.ext.KgJdbc;
 import com.ruoyi.kangaroo.ext.community.KgActivityService;
+import com.ruoyi.kangaroo.ext.manage.KgWalletService;
 import com.ruoyi.kangaroo.ext.staff.*;
 import com.ruoyi.kangaroo.security.AppLoginUser;
+import com.ruoyi.kangaroo.security.AppUserContext;
 
 /** Financial and inventory regressions run only against an isolated local schema. */
 class KgCommerceCompletionTest {
@@ -71,6 +73,49 @@ class KgCommerceCompletionTest {
         assertEquals(40,ledger.totals(1L).balance());
         assertEquals(100,ledger.totals(1L).earned);
         assertEquals(1,db.count("select stock from kg_point_goods where goods_id=:g",p("g",g)));
+    }
+
+    @Test void retryAfterLostResponseMustMatchOriginalDeliveryAndPrice() {
+        long goods = goods("shipping", 2);
+        long id = redeem(1, goods, "request_001");
+        Map<String, Object> original = body("request_001");
+        for (String field : Arrays.asList("recipient", "phone", "address", "pointsCost")) {
+            Map<String, Object> changed = new HashMap<>(original);
+            changed.put(field, "pointsCost".equals(field) ? 80 : "phone".equals(field) ? "13800000001" : "另一个有效收货地点");
+            ServiceException conflict = assertThrows(ServiceException.class, () -> run(() -> mall.redeem(1L, goods, changed)), field);
+            assertEquals(Integer.valueOf(409), conflict.getCode());
+        }
+        original.put("address", "  " + original.get("address") + "  ");
+        assertEquals(id, ((Number)run(() -> mall.redeem(1L, goods, original)).get("orderId")).longValue());
+        assertEquals(40, ledger.totals(1L).balance());
+        assertEquals(1, db.count("select stock from kg_point_goods where goods_id=:g", p("g", goods)));
+    }
+
+    @Test void changingWithdrawalAmountAfterLostResponseCannotReportFalseSuccess() {
+        long uid = 1L;
+        KgWalletService withdrawals = new KgWalletService();
+        ReflectionTestUtils.setField(withdrawals, "db", db);
+        ReflectionTestUtils.setField(withdrawals, "support", mock(StaffSupport.class));
+        db.insert("kg_wallet_payee", p("app_user_id", uid, "payee_name", "测试", "bank_name", "测试", "account_masked", "0000"));
+        db.insert("kg_wallet_entry", p("app_user_id", uid, "source_type", "adjust", "entry_type", "adjust", "biz_no", "TEST",
+                "amount_fen", 5000, "available_date", "2020-01-01"));
+        AppLoginUser user = new AppLoginUser();
+        user.setUserId(uid);
+        AppUserContext.set(user);
+        try {
+            Map<String,Object> original = p("idemKey","withdraw_retry","amountFen",1000);
+            Object no = run(() -> withdrawals.withdraw(original)).get("withdrawNo");
+            assertEquals(no, run(() -> withdrawals.withdraw(original)).get("withdrawNo"));
+            ServiceException conflict = assertThrows(ServiceException.class,
+                    () -> run(() -> withdrawals.withdraw(p("idemKey","withdraw_retry","amountFen",2000))));
+            assertEquals(Integer.valueOf(409), conflict.getCode());
+            assertEquals(4000, withdrawals.realBalance(uid));
+            assertEquals(1, withdrawals.withdraws().size());
+        } finally {
+            AppUserContext.remove();
+            for (String table : Arrays.asList("kg_wallet_withdraw","kg_wallet_entry","kg_wallet_payee"))
+                db.update("delete from " + table + " where app_user_id=:u", p("u",uid));
+        }
     }
 
     @Test void cancellationRefundsOnceWithoutRaisingGrowth() {

@@ -116,7 +116,7 @@ public final class StaffPerms
 
         // 切换后：换工主理人不碰钱（老员工的调度、保险投保、岗位活动日常他本来就有）；保险·支付代码里没有接口，只是这一格换人
         Map<String, String[]> newManager = new HashMap<String, String[]>(manager);
-        newManager.put("insurance", row("yes", "yes", "yes", "no", "yes"));
+        newManager.put("insurance", row("yes", "yes", "part", "no", "yes"));
         newManager.put("finance", row("no", "no", "no", "no", "no"));
         NEW.put(StaffRole.MANAGER, newManager);
         NEW.put(StaffRole.KEEPER, keeper);
@@ -199,6 +199,8 @@ public final class StaffPerms
             {
                 values.add(value(role, e.getKey(), a));
             }
+            if (RolePhase.isNew() && StaffRole.MANAGER.equals(role) && "insurance".equals(e.getKey()))
+                r.put("note", "可登记保单、可核实一次离店日期");
             r.put("values", values);
             rows.add(r);
         }

@@ -27,6 +27,7 @@
         <result property="storeConfirmTime" column="store_confirm_time" />
         <result property="confirmDeadline"  column="confirm_deadline"   />
         <result property="terminateReason"  column="terminate_reason"   />
+        <result property="workEndTime" column="work_end_time" />
         <result property="onboardTime"      column="onboard_time"       />
         <result property="delFlag"          column="del_flag"           />
         <result property="createBy"         column="create_by"          />
@@ -57,7 +58,7 @@
                a.skills, a.arrival_date, a.stay_days, a.note, a.status, a.submit_time, a.audit_time,
                a.audit_by, a.audit_by_type, a.reject_reason, a.withdraw_time, a.user_intent,
                a.user_confirm_time, a.store_confirm_time, a.confirm_deadline, a.terminate_reason,
-               a.onboard_time, a.del_flag, a.create_by, a.create_time, a.update_by, a.update_time, a.remark,
+               coalesce(a.offboard_time,a.volunteer_done_time) work_end_time, a.onboard_time, a.del_flag, a.create_by, a.create_time, a.update_by, a.update_time, a.remark,
                case when j.del_flag = '0' then j.title else null end as job_title,
                j.job_type, s.store_name as store_name, u.nickname as nickname,
                (select os.status from kg_online_settlement os where os.app_id = a.app_id) as online_settle_status
@@ -202,6 +203,23 @@
     </select>
 
     <!-- 进行中 = 未落到 审核未通过/已撤回/已终止 这三个释放名额的终态；已入职同样占着名额，不能排除 -->
+    <select id="lockApplicant" resultType="long" flushCache="true" useCache="false">
+        select user_id from kg_app_user where user_id=#{uid} for update
+    </select>
+    <select id="activePosition" resultType="long" flushCache="true" useCache="false">
+        select a.app_id from kg_application a join kg_job j on j.job_id=a.job_id
+        where a.app_user_id=#{uid} and a.app_id != #{except} and a.del_flag='0'
+          and j.job_type in ('volunteer','parttime','fulltime') and a.status='onboarded'
+          and a.volunteer_done_time is null and a.offboard_time is null limit 1 for update
+    </select>
+    <select id="pendingPositions" resultType="long" flushCache="true" useCache="false">
+        select a.app_id from kg_application a join kg_job j on j.job_id=a.job_id
+        where a.app_user_id=#{uid} and a.app_id != #{except} and a.del_flag='0'
+          and j.job_type in ('volunteer','parttime','fulltime')
+          and a.status in ('submitted','review_passed','interview_booked','interview_done','user_confirmed','store_confirmed','contract_signed')
+        order by a.app_id for update
+    </select>
+
     <select id="countActiveByUserAndJob" resultType="int">
         select count(1) from kg_application
         where app_user_id = #{appUserId} and job_id = #{jobId} and del_flag = '0'

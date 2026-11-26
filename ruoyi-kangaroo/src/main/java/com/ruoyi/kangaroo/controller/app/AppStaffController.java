@@ -21,6 +21,7 @@ import com.ruoyi.kangaroo.ext.staff.KgOnlineTaskService;
 import com.ruoyi.kangaroo.ext.staff.StaffPerms;
 import com.ruoyi.kangaroo.ext.staff.StaffSupport;
 import com.ruoyi.kangaroo.ext.staff.KgTalentService;
+import com.ruoyi.kangaroo.ext.staff.KgWorkEndService;
 import com.ruoyi.kangaroo.security.AppAuth;
 import com.ruoyi.kangaroo.security.AppLoginUser;
 import com.ruoyi.kangaroo.security.AppUserContext;
@@ -200,6 +201,7 @@ public class AppStaffController
         KgApplication app;
         boolean managementAccess = true;
         StaffSupport.Ctx context;
+        Long actualStore = null;
         try
         {
             app = kgApplicationService.requireOwnedByStore(appId, operator(me, null));
@@ -211,7 +213,7 @@ public class AppStaffController
             app = kgApplicationService.requireApplication(appId);
             // 代招的实际接待店可查看履约所需信息；招聘状态变更仍归原管理店。
             if (!java.util.Arrays.asList("volunteer", "parttime", "fulltime").contains(app.getJobType())) throw denied;
-            Long actualStore = fulfillmentStore(app);
+            actualStore = fulfillmentStore(app);
             if (actualStore == null || actualStore.equals(app.getStoreId())) throw denied;
             context = staffSupport.ctxForStore(actualStore);
             managementAccess = false;
@@ -219,7 +221,10 @@ public class AppStaffController
         boolean online = "online".equals(app.getJobType());
         staffSupport.need(context, online ? "online" : "jobs", StaffPerms.VIEW, "application_view", "查看报名详情");
         Map<String, Object> data = staffBrief(app);
-        data.put("fulfillmentStoreId", fulfillmentStore(app));
+        if (actualStore == null) actualStore = fulfillmentStore(app);
+        data.put("fulfillmentStoreId", actualStore);
+        data.put("canViewWorkEnd", !online && !me.getUserId().equals(app.getAppUserId())
+                && !KgWorkEndService.staffRole(me.getStaffGrants(), app.getStoreId(), actualStore).isEmpty());
         data.put("canViewRecruitmentDetails", managementAccess);
         markOnlineSettlement(java.util.Collections.singletonList(data));
         data.put("realName", app.getRealName());
@@ -234,13 +239,32 @@ public class AppStaffController
             Map<String, Object> agreement = db.one("select status from kg_volunteer_contract where app_id=:a order by revision desc limit 1", KgJdbc.p("a", appId));
             data.put("volunteerContractStatus", agreement == null ? null : agreement.get("status"));
         }
-        data.put("canForward", managementAccess && fullContact);
-        data.put("canAudit", managementAccess && !me.getUserId().equals(app.getAppUserId()) && StaffPerms.allows(context.role, online ? "online" : "jobs", StaffPerms.AUDIT) && ApplicationStatus.SUBMITTED.equals(state));
+        boolean merchant = com.ruoyi.kangaroo.enums.StaffRole.MERCHANT.equals(context.role);
+        data.put("canNotifyRecruitManager", managementAccess && merchant && !online);
+        boolean canShareResume = managementAccess && !merchant && !context.sharedRecruitment
+                && !com.ruoyi.kangaroo.enums.StaffRole.onlineOnly(context.role)
+                && StaffPerms.allows(context.role, "jobs", StaffPerms.VIEW);
+        data.put("canShareResume", canShareResume);
+        data.put("canForward", canShareResume && fullContact);
+        if (canShareResume && fullContact && com.ruoyi.kangaroo.ext.staff.RolePhase.isNew())
+        {
+            List<Long> leads = new java.util.ArrayList<>(staffSupport.coveredCityLeads(app.getStoreId()));
+            leads.remove(me.getUserId());
+            leads.remove(app.getAppUserId());
+            data.put("canForwardToLead", !leads.isEmpty());
+        }
+        boolean auditAllowed = StaffPerms.allows(context.role, online ? "online" : "jobs", StaffPerms.AUDIT)
+                || ("merchant".equals(context.role) && me.getUserId().equals(kgApplicationService.volunteerPublisher(app)));
+        data.put("canAudit", managementAccess && !me.getUserId().equals(app.getAppUserId()) && auditAllowed && ApplicationStatus.SUBMITTED.equals(state));
         data.put("auditBlockReason", !ApplicationStatus.SUBMITTED.equals(state) ? ""
                 : !managementAccess ? "报名审核由代招管理门店处理；实际接待门店可登记离店、办理保险。"
                 : me.getUserId().equals(app.getAppUserId()) ? "不能审核自己提交的报名，请由本店其他有权限的人员或平台处理。"
-                : !StaffPerms.allows(context.role, online ? "online" : "jobs", StaffPerms.AUDIT)
+                : !auditAllowed
                     ? (online ? "你在此门店没有线上任务报名审核权限，请联系本店商家、商家服务人或城市负责人。" : "你在此门店没有报名审核权限，请联系本店主理人或平台。") : "");
+        if (managementAccess && !me.getUserId().equals(app.getAppUserId()) && "volunteer".equals(app.getJobType())
+                && ApplicationStatus.REVIEW_PASSED.equals(state)
+                && com.ruoyi.kangaroo.ext.staff.RolePhase.interviewOfferStaff(context.role))
+            data.put("interviewOfferRole", merchant ? "merchant" : "manager");
         data.put("canScheduleInterview", canManage && !online && ApplicationStatus.REVIEW_PASSED.equals(state));
         data.put("canConfirm", canManage && !online && ApplicationStatus.USER_CONFIRMED.equals(state));
         data.put("canOnboard", canManage && !online && ApplicationStatus.CONTRACT_SIGNED.equals(state));
@@ -276,6 +300,7 @@ public class AppStaffController
         data.put("userConfirmTime", app.getUserConfirmTime());
         data.put("storeConfirmTime", app.getStoreConfirmTime());
         data.put("onboardTime", app.getOnboardTime());
+        data.put("workEndTime", app.getWorkEndTime());
         data.put("withdrawTime", app.getWithdrawTime());
         data.put("userIntent", app.getUserIntent());
         // 到店信息是用户录用后单独保存的记录，不能用报名时的可到岗日期代替。
@@ -390,7 +415,41 @@ public class AppStaffController
     {
         KgApplication app = kgApplicationService.requireOwnedByStore(appId, operator(me, null));
         StaffSupport.Ctx c = staffSupport.ctxForStore(app.getStoreId());
+        if (StaffPerms.AUDIT.equals(permission) && "merchant".equals(c.role)
+                && me.getUserId().equals(kgApplicationService.volunteerPublisher(app))) return;
         staffSupport.need(c, "online".equals(app.getJobType()) ? "online" : "jobs", permission, opAction, opLabel);
+    }
+
+    @AppAuth(staff = true, merchant = true)
+    @GetMapping("/applications/{appId}/interview-offers")
+    public AjaxResult interviewOffers(@PathVariable Long appId)
+    {
+        return AjaxResult.success(kgApplicationService.interviewOffers(appId, operator(AppUserContext.requireStaff(), null)));
+    }
+
+    @AppAuth(staff = true, merchant = true)
+    @PostMapping("/applications/{appId}/interview-offers")
+    public AjaxResult offerInterview(@PathVariable Long appId, @RequestBody Map<String,Object> body)
+    {
+        kgApplicationService.offerInterview(appId, operator(AppUserContext.requireStaff(), null), body);
+        return AjaxResult.success("已提交面试时段");
+    }
+
+    @AppAuth(staff = true, merchant = true)
+    @PostMapping("/applications/{appId}/interview-offers/{offerId}/remove")
+    public AjaxResult removeInterviewOffer(@PathVariable Long appId, @PathVariable Long offerId)
+    {
+        kgApplicationService.removeInterviewOffer(appId, offerId, operator(AppUserContext.requireStaff(), null));
+        return AjaxResult.success("已撤回时段");
+    }
+
+    @AppAuth(staff = true, merchant = true)
+    @PostMapping("/applications/{appId}/interview-offers/{offerId}/choose")
+    public AjaxResult chooseInterviewOffer(@PathVariable Long appId, @PathVariable Long offerId,
+            @RequestBody(required=false) Map<String,Object> body)
+    {
+        Integer capacity = body == null || body.get("capacity")==null ? null : com.ruoyi.kangaroo.ext.staff.KgStaffSlotService.capacity(body.get("capacity"));
+        return AjaxResult.success(kgApplicationService.chooseInterviewOffer(appId, offerId, operator(AppUserContext.requireStaff(), null),capacity));
     }
 
     private OperatorDTO operator(AppLoginUser me, Long storeId)
@@ -467,7 +526,8 @@ public class AppStaffController
         m.put("applicantPhone", MaskUtils.phone(a.getPhone()));
         m.put("age", a.getAge());
         m.put("status", a.getStatus());
-        m.put("statusLabel", ApplicationStatus.label(a.getStatus()));
+        m.put("workEndTime", a.getWorkEndTime());
+        m.put("statusLabel", a.getWorkEndTime() == null ? ApplicationStatus.label(a.getStatus()) : "工作已结束");
         m.put("arrivalDate", a.getArrivalDate());
         m.put("stayDays", a.getStayDays());
         m.put("submitTime", a.getSubmitTime());

@@ -28,17 +28,40 @@ class KgArrivalMediationTest {
         assertEquals("contract_signed",unchanged.get("status"));assertNull(unchanged.get("onboardTime"));
         assertEquals(2L,service.detail(1L,cid,false).get("storeId"));
     }
-    @Test void unsignedAndUnrelatedAccountsCannotCreateCases() {
-        for(String status:Arrays.asList("submitted","review_passed","interview_done","user_confirmed","store_confirmed")) {
-            long app=application(status);
-            assertThrows(ServiceException.class,() -> orders.mineOne(1L,"application",app));
-            assertThrows(ServiceException.class,() -> in(() -> service.create(1L,fixture.body(1L,app))));
+    @Test void voluntaryApplicantCanRequestJuryFromNewApplication(){
+        long app=application("submitted");
+        Map<String,Object> row=orders.mineOne(1L,"application",app);
+        assertEquals(true,row.get("eligible"));assertEquals(true,row.get("volunteerApplicant"));
+        assertEquals(1L,((Number)orders.mine(1L,"user",1).get("total")).longValue());
+        Map<String,Object> request=fixture.body(1L,app);request.put("requestJury",true);
+        long cid=in(()->service.create(1L,request));
+        assertEquals(1,db.count("select count(*) from kg_mediation_log where case_id=:c and note like '%申请大众评审%'",p("c",cid)));
+        assertEquals(1,db.count("select count(*) from kg_mediation_event where case_id=:c and audience='headquarters'",p("c",cid)));
+        assertEquals(1,db.count("select count(*) from kg_mediation_event where case_id=:c and audience='staff:3'",p("c",cid)));
+        assertEquals(cid,((Number)orders.mineOne(1L,"application",app).get("existingCaseId")).longValue());
+        assertEquals(0,db.count("select count(*) from kg_mediation_round where case_id=:c",p("c",cid)));
+    }
+    @Test void onlyTheVolunteerApplicantGetsEarlyDisputeAccess() {
+        long early=application("submitted");
+        assertThrows(ServiceException.class,()->orders.mineOne(2L,"application",early));
+        for(String job:Arrays.asList("fulltime","parttime")){
+            db.update("update kg_job j join kg_application a on a.job_id=j.job_id set j.job_type=:t where a.app_id=:a",p("t",job,"a",early));
+            assertThrows(ServiceException.class,()->orders.mineOne(1L,"application",early));
+            assertThrows(ServiceException.class,()->in(()->service.create(1L,fixture.body(1L,early))));
         }
         long app=application("contract_signed");
         assertThrows(ServiceException.class,() -> orders.mineOne(4L,"application",app));
         assertThrows(ServiceException.class,() -> in(() -> service.create(4L,fixture.body(4L,app))));
         assertEquals(0,db.count("select count(*) from kg_mediation_case",p()));
     }
+    @Test void rejectedVolunteerCanDisputeTheShopDecisionWithinFifteenDays(){
+        long app=application("review_rejected");
+        db.update("update kg_application set update_time=date_sub(now(),interval 1 day) where app_id=:a",p("a",app));
+        assertEquals(true,orders.mineOne(1L,"application",app).get("eligible"));
+        db.update("update kg_application set update_time=date_sub(now(),interval 16 day) where app_id=:a",p("a",app));
+        assertThrows(ServiceException.class,()->orders.mineOne(1L,"application",app));
+    }
+
     @Test void recruitingMerchantCanCreateButOtherMerchantCannot() {
         long app=application("contract_signed");
         assertEquals(true,orders.mineOne(2L,"application",app).get("eligible"));

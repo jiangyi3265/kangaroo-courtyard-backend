@@ -42,13 +42,18 @@ public class OpsReminders {
         List<Map<String,Object>> rows=new ArrayList<>();List<Long> stores=scope.cityStores(city);
         for(long uid:scope.principals()) {
             if(owner!=null&&owner>0&&owner!=uid)continue;
-            List<Map<String,Object>> own=scope.owned(uid);
+            List<Map<String,Object>> own=scope.reportingDuties(uid);
             if("daily".equals(kind)) {
                 for(Map<String,Object> s:own)if(number(s.get("cityId"))==city&&(role.isEmpty()||role.equals(s.get("roleCode")))) {
                     Map<String,Object> row=target(uid,text(s.get("ownerName")),text(s.get("roleCode")),city,0,String.join("、",(List<String>)s.get("storeNames")));
-                    Map<String,Object> report=db.one("select * from kg_ops_daily where city_id=:c and owner_id=:u and role_code=:r and biz_date=:d",p("c",city,"u",uid,"r",s.get("roleCode"),"d",day.toString()));
+                    Map<String,Object> report=db.one("select * from kg_ops_daily where city_id=:c and owner_id=:u and role_code=:r and biz_date=:d and stand_in=:si",p("si",Boolean.TRUE.equals(s.get("standIn"))?1:0,"c",city,"u",uid,"r",s.get("roleCode"),"d",day.toString()));
+                    if (Boolean.TRUE.equals(s.get("standIn"))) {
+                        row.put("dutyStoreId",s.get("dutyStoreId"));
+                        row.put("targetKey",row.get("targetKey")+":standIn");
+                    }
                     decorate(row,report,kind,day);
-                    if(report!=null&&!OpsScope.ids(s).containsAll(OpsScope.ids(report)))block(row,"门店授权已变更，需核对原报表范围");
+                    boolean refreshable = report!=null && day.equals(today()) && Boolean.TRUE.equals(s.get("standIn")) && "draft".equals(report.get("status"));
+                    if(report!=null&&!refreshable&&!OpsScope.ids(s).containsAll(OpsScope.ids(report)))block(row,"门店授权已变更，需核对原报表范围");
                     if(report==null&&!day.equals(today()))block(row,"该历史日期无预填快照，不能补造日报");
                     rows.add(row);
                 }
@@ -99,7 +104,7 @@ public class OpsReminders {
             if(Boolean.TRUE.equals(row.get("eligible"))){
                 // Recheck/lock the original report so a just-submitted task does not receive a reminder.
                 if("daily".equals(kind)){
-                    Map<String,Object> d=daily.open(uid,city,role,day);report=number(d.get("reportId"));
+                    Map<String,Object> d=daily.open(uid,city,role,day,row.containsKey("dutyStoreId"));report=number(d.get("reportId"));
                     if("submitted".equals(d.get("status")))reason="已提交，无需催报";
                 }else{
                     report=weekly.openWeeklyReminder(uid,number(row.get("targetStoreId")),role,scope.cityStores(city),day);
@@ -113,6 +118,7 @@ public class OpsReminders {
             try{item=db.insert("kg_ops_reminder_item",cols);}catch(DuplicateKeyException e){cols.remove("delivery_key");reason="今天已催报，已跳过重复发送";cols.put("skip_reason",reason);item=db.insert("kg_ops_reminder_item",cols);}
             if(reason.isEmpty()){
                 String route="daily".equals(kind)?"/pages/staff/operations?reportId="+report:"/pages/manage/weekly?reportId="+report+("manager".equals(role)?"&as=recruit":"");
+                if (row.get("dutyStoreId") != null) route += "&storeId="+row.get("dutyStoreId");
                 Long message=deliver(city,uid,kind,report,day,text(row.get("targetName")),route);
                 if(message!=null){db.updateRow("kg_ops_reminder_item","item_id",item,p("delivery_status","sent","message_id",message,"sent_at",time()));sent++;continue;}
                 db.updateRow("kg_ops_reminder_item","item_id",item,p("delivery_key",null,"skip_reason","未生成通知，请核对接收设置"));

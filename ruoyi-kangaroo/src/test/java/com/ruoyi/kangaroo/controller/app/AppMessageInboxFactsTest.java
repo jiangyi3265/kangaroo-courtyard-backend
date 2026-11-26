@@ -16,7 +16,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.ruoyi.common.core.domain.AjaxResult;
+import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.kangaroo.domain.KgMessage;
+import com.ruoyi.kangaroo.mapper.KgMessageMapper;
 import com.ruoyi.kangaroo.ext.community.KgChatService;
 import com.ruoyi.kangaroo.security.AppLoginUser;
 import com.ruoyi.kangaroo.security.AppUserContext;
@@ -66,6 +68,28 @@ class AppMessageInboxFactsTest
         other.setTitle("预订成功");
         other.setContent("小院 · 房型");
         return Arrays.asList(chat, other);
+    }
+
+    @Test
+    void subscriptionUsesVisibleMessagesApplicationIdForOldExpiryLink()
+    {
+        AppLoginUser staff = mock(AppLoginUser.class);
+        when(staff.getUserId()).thenReturn(7L);
+        when(staff.hasStaffAccess()).thenReturn(true);
+        AppUserContext.set(staff);
+        KgMessageMapper mapper = mock(KgMessageMapper.class);
+        ReflectionTestUtils.setField(controller, "messageMapper", mapper);
+        KgMessage expiry = new KgMessage();
+        expiry.setMsgId(123L);
+        expiry.setBizType("volunteer_expiry");
+        expiry.setBizId(42L);
+        expiry.setRoute("/pages/staff/volunteers?storeId=12");
+        when(mapper.selectVisibleMessage(123L, 7L, "staff")).thenReturn(expiry);
+        Map<?,?> data = (Map<?,?>) controller.subscriptionMessage(123L, "staff").get("data");
+        assertEquals(42L, data.get("bizId"));
+        assertEquals("volunteer_expiry", data.get("bizType"));
+        assertEquals(expiry.getRoute(), data.get("route"));
+        assertEquals(404, assertThrows(ServiceException.class, () -> controller.subscriptionMessage(123L, "user")).getCode());
     }
 
     @SuppressWarnings("unchecked")

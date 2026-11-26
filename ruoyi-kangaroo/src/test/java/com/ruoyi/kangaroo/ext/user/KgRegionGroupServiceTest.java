@@ -47,11 +47,17 @@ class KgRegionGroupServiceTest
         KgJdbc db = mock(KgJdbc.class); KgCityService cities = mock(KgCityService.class);
         KgRegionGroupService service = new KgRegionGroupService();
         ReflectionTestUtils.setField(service, "db", db); ReflectionTestUtils.setField(service, "cities", cities);
+        Map<String,Object> flag = p("k", com.ruoyi.kangaroo.ext.community.KgCommunityFeature.GROUP_KEY);
+        assertEquals(423, assertThrows(ServiceException.class, () -> service.forCity("福建平潭岛")).getCode());
+        verifyNoInteractions(cities);
+        when(db.one(contains("from sys_config"), eq(flag))).thenReturn(p("configValue", "true"));
         when(cities.jobCity("福建平潭岛")).thenReturn("平潭");
         when(db.one(contains("region_group_qr"), eq(p("city", "平潭")))).thenReturn(row("2099-01-01"));
         assertEquals("平潭", service.forCity("福建平潭岛").get("city"));
         verify(db).one(contains("name = :city and status = '0'"), eq(p("city", "平潭")));
-        when(cities.jobCity("")).thenReturn(""); service.forCity(""); verifyNoMoreInteractions(db);
+        when(cities.jobCity("")).thenReturn(""); service.forCity("");
+        verify(db, times(3)).one(contains("from sys_config"), eq(flag));
+        verifyNoMoreInteractions(db);
     }
     @Test void ownerAndPostSignatureOfflineStateAreRequired() {
         KgJdbc db = mock(KgJdbc.class); KgRegionGroupService groups = mock(KgRegionGroupService.class);

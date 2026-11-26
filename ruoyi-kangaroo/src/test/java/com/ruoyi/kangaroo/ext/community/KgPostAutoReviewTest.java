@@ -197,7 +197,7 @@ class KgPostAutoReviewTest
         assertEquals(5, list.size(), "不认识的状态不列");
         assertEquals("报名还在等门店审核，到岗后才能分享", list.get(0).get("reason"));
         assertEquals("已提交", list.get(0).get("statusLabel"));
-        assertEquals("换宿旅行", list.get(0).get("jobTypeLabel"));
+        assertEquals("换工旅行", list.get(0).get("jobTypeLabel"));
         assertEquals("客栈换工（丽江）", list.get(0).get("title"));
         assertEquals("2026.11.01–2026.11.30", list.get(0).get("date"));
         assertEquals("还在面试阶段，到岗后才能分享", list.get(1).get("reason"));

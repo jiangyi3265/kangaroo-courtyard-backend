@@ -98,6 +98,16 @@ public class KgApplicationController extends BaseController
         return toAjax(kgApplicationService.onboard(appId, admin()));
     }
 
+    @Autowired private com.ruoyi.kangaroo.ext.staff.KgWorkEndService workEnd;
+
+    @PreAuthorize("@ss.hasPermi('kangaroo:application:terminate')")
+    @Log(title = "确认工作结束", businessType = BusinessType.UPDATE)
+    @PutMapping("/work-end/{appId}")
+    public AjaxResult finishWork(@PathVariable Long appId,@RequestBody Map<String,String> body) {
+        workEnd.adminFinish(appId,SecurityUtils.getUserId(),SecurityUtils.getUsername(),body.get("reason"));
+        return success();
+    }
+
     /** 终止申请 */
     @PreAuthorize("@ss.hasPermi('kangaroo:application:terminate')")
     @Log(title = "终止报名", businessType = BusinessType.UPDATE)

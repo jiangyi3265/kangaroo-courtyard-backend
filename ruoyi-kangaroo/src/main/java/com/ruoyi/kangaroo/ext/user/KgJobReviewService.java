@@ -84,7 +84,7 @@ public class KgJobReviewService
             List<String> urls = urls(row.get("videos")), covers = urls(row.get("videoCovers"));
             String type = str(row.get("jobType"));
             result.add(p("reviewId", row.get("reviewId"), "name", anonymous ? "匿名伙伴" : str(row.get("nickname")).isEmpty() ? "伙伴" : row.get("nickname"),
-                    "avatar", anonymous ? "" : row.get("avatar"), "tag", "volunteer".equals(type) ? "换宿体验" : "parttime".equals(type) ? "兼职体验" : "岗位体验",
+                    "avatar", anonymous ? "" : row.get("avatar"), "tag", "volunteer".equals(type) ? "换工体验" : "parttime".equals(type) ? "兼职体验" : "岗位体验",
                     "date", str(row.get("createTime")).length() >= 7 ? str(row.get("createTime")).substring(0,7).replace('-', '.') : "",
                     "rating", row.get("rating"), "dims", KgJobReviewDimensions.aggregate(Collections.singletonList(row)), "content", content,
                     "images", urls(row.get("images")), "video", urls.isEmpty() ? null : p("url", urls.get(0), "cover", covers.isEmpty() ? "" : covers.get(0)),

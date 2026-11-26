@@ -609,7 +609,7 @@ public class KgRoleSwitchService
 
         long storeTasks = 0;
         for (Map<String, Object> t : db.list("select t.store_id, t.creator_id, count(*) n from kg_task_assignee a join kg_task t on t.task_id = a.task_id "
-                + "where a.status in ('accepted','done') and a.checked_time is null group by t.store_id, t.creator_id", p()))
+                + "where a.status in ('accepted','submitted','done') and a.checked_time is null group by t.store_id, t.creator_id", p()))
         {
             storeTasks += oldManagerAt.contains(pair(t.get("creatorId"), t.get("storeId"))) ? StaffSupport.toInt(t.get("n"), 0) : 0;
         }

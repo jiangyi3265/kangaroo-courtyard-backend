@@ -1199,18 +1199,26 @@ public class KgManageService
         // 只发给本店主理人 / 管家（与提交时的通知同一口径）：之前发给全店员工，普通员工点开只看到「仅门店主理人或管家可以查看」
         List<Long> to = new ArrayList<Long>();
         for (Map<String, Object> g : db.list("select app_user_id from kg_staff_grant where store_id = :s and status = '0' and del_flag = '0' "
+                + (RolePhase.isNew() ? "and exists(select 1 from kg_app_user u where u.user_id=kg_staff_grant.app_user_id and u.status='0' and u.del_flag='0') " : "")
                 + "and role_code in (" + (TYPE_RECRUIT.equals(typeOf(r)) ? "'manager'" : opsWeeklyRoles()) + ")", p("s", r.get("storeId"))))
         {
             to.add(KgJdbc.asLong(g.get("appUserId")));
         }
-        for (Long uid : withCityHolders(to, r.get("storeId"), TYPE_RECRUIT.equals(typeOf(r)), null))
+        List<Long> recipients = withCityHolders(to, r.get("storeId"), TYPE_RECRUIT.equals(typeOf(r)), null);
+        if (RolePhase.isNew()) {
+            List<Long> leads = support.coveredCityLeads(KgJdbc.asLong(r.get("storeId")));
+            Long author = KgJdbc.asLong(r.get("submittedBy"));
+            if (recipients.isEmpty()) recipients.addAll(leads);
+            else if (leads.contains(author) && !recipients.contains(author)) recipients.add(author);
+        }
+        for (Long uid : recipients)
         {
             // The report and eligible recipients were city-filtered; allow only its addressed notice.
             List<Long> saved = AdminCityContext.cities();
             try {
                 AdminCityContext.clear();
                 support.notifyStaff(uid, "system", "周报被退回", weekLabel(mon) + "：" + reason.trim(), "weekly_report", reportId,
-                        "/pages/manage/weekly?reportId=" + reportId + (TYPE_RECRUIT.equals(typeOf(r)) ? "&as=recruit" : ""));
+                        "/pages/manage/weekly?reportId=" + reportId + (TYPE_RECRUIT.equals(typeOf(r)) ? "&as=recruit" : "") + (RolePhase.isNew() ? "&storeId="+r.get("storeId") : ""));
             } finally { if (saved == null) AdminCityContext.clear(); else AdminCityContext.set(saved); }
         }
         return "已退回";
@@ -1491,10 +1499,10 @@ public class KgManageService
         boolean lead = "city_lead".equals(kind);
         m.put("managers", people);
         m.put("recipientKind", ids.isEmpty() ? "none" : kind);
-        m.put("recipientTitle", lead ? "发送给城市负责人" : "发送给本店换工主理人");
-        m.put("recipientNote", ids.isEmpty() ? "本城还没有城市负责人，本店也没有其他换工主理人"
+        m.put("recipientTitle", ids.isEmpty() ? "日报留档" : lead ? "发送给城市负责人" : "发送给本店换工主理人");
+        m.put("recipientNote", ids.isEmpty() ? "已留档，目前没有其他收件人"
                 : "站内消息 · " + (lead ? "本城城市负责人 " : "本店其他换工主理人 ") + people.size() + " 人");
-        m.put("recipientEmpty", "本城还没有城市负责人，本店也没有其他换工主理人，暂时没有人可以发送");
+        m.put("recipientEmpty", "已留档，目前没有其他收件人");
     }
 
     public Map<String, Object> daily(Long storeId, String date)
@@ -1782,7 +1790,7 @@ public class KgManageService
         List<?> people = (List<?>) d.get("managers");
         if (people.isEmpty())
         {
-            throw new ServiceException(str(d.get("recipientEmpty")), 422);
+            return p("sent", 0, "message", d.get("recipientEmpty"));
         }
         boolean lead = "city_lead".equals(d.get("recipientKind"));
         long[] b = (long[]) d.get("buckets");

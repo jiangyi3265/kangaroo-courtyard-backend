@@ -94,12 +94,19 @@ public class AppWorkbenchController
 
     @AppAuth(staff = true)
     @GetMapping("/forward-stores")
-    public AjaxResult forwardStores(@RequestParam Long storeId, @RequestParam(required=false) String q) {
-        return AjaxResult.success(shares.stores(storeId,q));
+    public AjaxResult forwardStores(@RequestParam Long storeId, @RequestParam(required=false) String q, @RequestParam(required=false) Long appId) {
+        return AjaxResult.success(shares.stores(storeId,q,appId));
     }
     @AppAuth(staff = true)
     @GetMapping("/shared-resume/{id}")
     public AjaxResult sharedResume(@PathVariable Long id) { return AjaxResult.success(shares.view(id)); }
+
+    @AppAuth(staff = true, merchant = true)
+    @PostMapping("/notify-recruit-manager")
+    public AjaxResult notifyRecruitManager(@RequestBody Map<String, Object> body)
+    {
+        return AjaxResult.success(msg(workbench.notifyRecruitManager(KgJdbc.asLong(body.get("storeId")), KgJdbc.asLong(body.get("appId")))));
+    }
 
     // ---------------------------------------------------------------- 简历转发
 
@@ -115,6 +122,9 @@ public class AppWorkbenchController
     public AjaxResult forward(@RequestBody Map<String, Object> body)
     {
         if ("cross_store".equals(KgJdbc.asStr(body.get("target")))) {
+            if (Boolean.TRUE.equals(body.get("leadOnly")))
+                return AjaxResult.success(shares.send(KgJdbc.asLong(body.get("storeId")),KgJdbc.asLong(body.get("appId")),KgJdbc.asLong(body.get("targetStoreId")),
+                        KgJdbc.asStr(body.get("suggestion")),!"0".equals(KgJdbc.asStr(body.get("track"))),true));
             return AjaxResult.success(shares.send(KgJdbc.asLong(body.get("storeId")),KgJdbc.asLong(body.get("appId")),KgJdbc.asLong(body.get("targetStoreId")),
                 KgJdbc.asStr(body.get("suggestion")),!"0".equals(KgJdbc.asStr(body.get("track")))));
         }

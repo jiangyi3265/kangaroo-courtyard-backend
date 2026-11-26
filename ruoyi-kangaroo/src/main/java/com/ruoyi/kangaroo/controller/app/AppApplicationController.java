@@ -19,6 +19,7 @@ import com.ruoyi.kangaroo.dto.ApplicationSubmitDTO;
 import com.ruoyi.kangaroo.dto.OperatorDTO;
 import com.ruoyi.kangaroo.enums.ApplicationStatus;
 import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.community.ApplicationTripStage;
 import com.ruoyi.kangaroo.security.AppAuth;
 import com.ruoyi.kangaroo.security.AppRateLimiter;
 import com.ruoyi.kangaroo.security.AppLoginUser;
@@ -124,6 +125,10 @@ public class AppApplicationController
         data.put("confirmDeadline", app.getConfirmDeadline());
         data.put("storeConfirmTime", app.getStoreConfirmTime());
         data.put("step", stepOf(app.getStatus()));
+        if ("contract_signed".equals(app.getStatus())) {
+            Map<String,Object> arrival = db.one("select arrive_date from kg_app_arrival where app_id=:id", KgJdbc.p("id",appId));
+            data.put("arrivalStep", ApplicationTripStage.arrivalStep(arrival != null, arrival == null ? null : arrival.get("arriveDate"), app.getArrivalDate()));
+        }
         // 进度页要靠岗位大类分流：线上任务（online）没有视频面试，审核通过后应去交付页提交成果。
         // 之前详情里没有这个字段，进度页只能一律给"请选择视频面试时间"，预约又被后端以"线上任务不需要预约面试"拒绝，接单人卡死。
         // 与 KgApplicationServiceImpl.isOnlineJob 同一口径：直接读 kg_job，不按 del_flag 过滤（岗位下架后进行中的任务仍要能交付）
@@ -165,7 +170,8 @@ public class AppApplicationController
             boolean ownsSlot = meetingSlot != null && appId.equals(meetingSlot.getBookedAppId());
             // 门店给这场面试单独填的会议信息存在 kg_interview.remark，优先显示；没填才用时段预设的
             String ownMeeting = interview.getRemark() == null ? "" : interview.getRemark().trim();
-            iv.put("meetingInfo", ownsSlot ? (ownMeeting.isEmpty() ? meetingSlot.getMeetingInfo() : ownMeeting) : null);
+            boolean sharedMeeting = ownsSlot && meetingSlot.getCapacity() != null && meetingSlot.getCapacity() > 1;
+            iv.put("meetingInfo", ownsSlot ? (sharedMeeting || ownMeeting.isEmpty() ? meetingSlot.getMeetingInfo() : ownMeeting) : null);
             iv.put("rescheduleCount", interview.getRescheduleCount() == null ? Integer.valueOf(0) : interview.getRescheduleCount());
             iv.put("rescheduleLimit", Integer.valueOf(2));
             // 面试后问卷交过没有：门店先点「标记结束」时，没交过的候选人在面试已完成后还能补交一次
@@ -208,8 +214,16 @@ public class AppApplicationController
             if (!"service".equals(safety.get("kind")))
             {
                 safety.put("appId", appId);
-                Map<String, Object> store = db.one("select contact_phone from kg_store where store_id = :s and status = '0' and del_flag = '0'",
+                Map<String, Object> store = db.one("select store_name, cover, contact_phone from kg_store where store_id = :s and status = '0' and del_flag = '0'",
                         KgJdbc.p("s", app.getStoreId()));
+                if (!Boolean.TRUE.equals(safety.get("designated")))
+                {
+                    String name = store == null ? "" : KgJdbc.asStr(store.get("storeName"));
+                    safety.put("kind", "store");
+                    safety.put("name", StringUtils.isEmpty(name) ? "门店接待" : name);
+                    safety.put("avatar", store == null ? "" : store.get("cover"));
+                    safety.put("roleLabel", "门店接待");
+                }
                 String phone = store == null ? "" : KgJdbc.asStr(store.get("contactPhone"));
                 phone = phone == null ? "" : phone.replaceAll("[\\s()（）-]", "");
                 safety.put("contactPhone", phone.matches("\\+?[0-9]{5,20}") ? phone : "");
@@ -248,6 +262,32 @@ public class AppApplicationController
         return AjaxResult.success("已撤回报名");
     }
 
+    private OperatorDTO offerActor()
+    {
+        AppLoginUser user = AppUserContext.require();
+        return OperatorDTO.user(user.getUserId(),user.getNickname());
+    }
+
+    @GetMapping("/{appId}/interview-offers")
+    public AjaxResult interviewOffers(@PathVariable Long appId)
+    {
+        return AjaxResult.success(kgApplicationService.interviewOffers(appId, offerActor()));
+    }
+
+    @PostMapping("/{appId}/interview-offers")
+    public AjaxResult offerInterview(@PathVariable Long appId, @RequestBody Map<String,Object> body)
+    {
+        kgApplicationService.offerInterview(appId, offerActor(), body);
+        return AjaxResult.success("已提交面试时段");
+    }
+
+    @PostMapping("/{appId}/interview-offers/{offerId}/remove")
+    public AjaxResult removeInterviewOffer(@PathVariable Long appId, @PathVariable Long offerId)
+    {
+        kgApplicationService.removeInterviewOffer(appId, offerId, offerActor());
+        return AjaxResult.success("已撤回时段");
+    }
+
     /** 可选面试时段（审核通过后展示） */
     @GetMapping("/{appId}/slots")
     public AjaxResult slots(@PathVariable Long appId)
@@ -262,6 +302,7 @@ public class AppApplicationController
             {
                 Map<String, Object> m = new HashMap<String, Object>();
                 m.put("slotId", s.getSlotId());
+                m.put("capacity", s.getCapacity());
                 m.put("startTime", s.getStartTime());
                 m.put("endTime", s.getEndTime());
                 rows.add(m);
@@ -353,7 +394,8 @@ public class AppApplicationController
         m.put("storeId", a.getStoreId());
         m.put("storeName", a.getStoreName());
         m.put("status", a.getStatus());
-        m.put("statusLabel", ApplicationStatus.label(a.getStatus()));
+        m.put("workEndTime", a.getWorkEndTime());
+        m.put("statusLabel", a.getWorkEndTime() == null ? ApplicationStatus.label(a.getStatus()) : "工作已结束");
         m.put("arrivalDate", a.getArrivalDate());
         m.put("stayDays", a.getStayDays());
         m.put("submitTime", a.getSubmitTime());

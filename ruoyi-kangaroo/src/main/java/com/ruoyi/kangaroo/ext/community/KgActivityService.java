@@ -384,6 +384,8 @@ public class KgActivityService implements KgPayListener
         Date now = new Date();
         Date s = dt(a.get("startTime"));
         Date e = dt(a.get("endTime"));
+        Date finish = e != null || s == null ? e : new Date(s.getTime() + 4 * 3600_000L);
+        if (Arrays.asList("open", "paused", "closed").contains(st) && finish != null && !finish.after(now)) return "ended";
         if (Arrays.asList("open", "paused", "closed").contains(st) && s != null && !now.before(s) && (e == null || now.before(e)))
         {
             return "ongoing";
@@ -807,11 +809,7 @@ public class KgActivityService implements KgPayListener
     }
 
     /**
-     * 房源详情里的「小院活动」（2026-11-03 主人：二销产品的价格、可以发限时活动、还能看往期，不需要关注门店）：
-     * 按活动的主办门店（kg_activity.store_id，小院 / 商家活动发布时就带）和房源所属门店对上，游客也能看。
-     * current = 还在展示期的（报名中 / 暂停 / 报名截止且还没结束），置顶在前、再按开始时间；
-     * past = 已结束的（状态 ended，或时间已过的），最近结束的在前。草稿、待审核、驳回、取消的都不出现。各最多 20 场。
-     * 每张卡在 card() 之外多给 deadlineAt（报名截止的毫秒时间戳，没设截止时为 null，前端算倒计时用）。
+     * 房源只公开进行中的活动。保留 past 字段，兼容旧版本的小院页面。
      */
     public Map<String, Object> forStore(Long storeId)
     {
@@ -824,19 +822,10 @@ public class KgActivityService implements KgPayListener
         {
             return res;
         }
-        String finish = "coalesce(a.end_time, date_add(a.start_time, interval 4 hour))";
         for (Map<String, Object> a : db.list("select a.* from kg_activity a where a.store_id = :s and" + LISTABLE
                 + " order by a.pinned desc, a.start_time, a.activity_id limit 20", p("s", storeId)))
         {
             current.add(storeCard(a));
-        }
-        for (Map<String, Object> a : db.list("select a.* from kg_activity a where a.store_id = :s and " + KgCommunityFeature.USER_ACTIVITY_VISIBLE_SQL + " and a.del_flag = '0' and (a.status = 'ended' "
-                + "or (a.status in ('open','paused','closed') and " + finish + " <= now())) order by " + finish + " desc, a.activity_id desc limit 20", p("s", storeId)))
-        {
-            Map<String, Object> m = storeCard(a);
-            m.put("phase", "ended");
-            m.put("phaseLabel", STATUS_LABEL.get("ended"));
-            past.add(m);
         }
         return res;
     }
@@ -856,7 +845,7 @@ public class KgActivityService implements KgPayListener
         if (!communityFeature.enabled()) return p("rows", Collections.emptyList(), "total", 0, "hasMore", false);
         int size = 20;
         int offset = (Math.min(Math.max(page == null ? 1 : page, 1), 100000) - 1) * size;
-        String where = " where a.app_user_id = :u and a.source = 'user' and a.del_flag = '0' and a.status in ('open','paused','closed','ended')";
+        String where = " where a.app_user_id = :u and a.source = 'user' and " + LISTABLE;
         Map<String, Object> params = p("u", uid, "size", size + 1, "off", offset);
         List<Map<String, Object>> found = db.list("select a.* from kg_activity a" + where + " order by a.activity_id desc limit :size offset :off", params);
         List<Map<String, Object>> rows = new ArrayList<>();
@@ -877,10 +866,13 @@ public class KgActivityService implements KgPayListener
         {
             throw new ServiceException("活动不存在或未通过审核", 404);
         }
+        boolean finished = "ended".equals(phase(a)) || "cancelled".equals(str(a.get("status")));
+        if (finished && !owner && (me == null || db.count("select count(*) from kg_activity_signup where activity_id = :a and app_user_id = :u", p("a", id, "u", me)) == 0))
+            throw new ServiceException("活动已结束，请在自己参加的活动中查看", 404);
         db.update("update kg_activity set views = views + 1 where activity_id = :id", p("id", id));
         stat(id, channel, 1, 0);
         Map<String, Object> m = card(a);
-        m.put("publicSharingEnabled", !privateUserActivity);
+        m.put("publicSharingEnabled", !privateUserActivity && !finished);
         m.put("slogan", a.get("slogan"));
         m.put("category", a.get("category"));
         m.put("intensity", a.get("intensity"));
@@ -1050,7 +1042,7 @@ public class KgActivityService implements KgPayListener
         }
         res.put("signupId", sid);
         res.put("status", status);
-        res.put("message", "waitlist".equals(status) ? "名额已满，已为你排上候补第 " + row.get("waitlist_no") + " 位"
+        res.put("message", "waitlist".equals(status) ? "名额已满，已为你排上候补第 " + (num(a.get("waitlist")) + 1) + " 位"
                 : ("pending_payment".equals(status) ? "名额已为你保留 15 分钟，请尽快支付" : "报名成功"));
         return res;
     }
@@ -1176,6 +1168,13 @@ public class KgActivityService implements KgPayListener
     /** 待处理状态始终可见：后续退款重试或重新报名不能被历史的隐藏标记遮住。 */
     public static final String VISIBLE_SIGNUP_SQL = "(g.hidden_by_user = '0' or g.status not in ('cancelled','refunded','closed'))";
 
+    // 取号用于递补排序。用户看到的位置按仍在候补的人计算；旧记录号相同时按报名 ID 排序。
+    private static final String WAITLIST_POSITION =
+            "case when g.status='waitlist' then (select count(*) + 1 from kg_activity_signup w "
+            + "where w.activity_id=g.activity_id and w.status='waitlist' and "
+            + "(coalesce(w.waitlist_no,0), w.signup_id) < (coalesce(g.waitlist_no,0), g.signup_id)) end";
+
+    @Transactional(readOnly = true)
     public Map<String, Object> ticket(Long me, Long signupId)
     {
         Map<String, Object> s = mySignup(me, signupId, false);
@@ -1186,7 +1185,9 @@ public class KgActivityService implements KgPayListener
         m.put("signupNo", s.get("signupNo"));
         m.put("status", st);
         m.put("statusLabel", SIGNUP_LABEL.get(st));
-        m.put("waitlistNo", s.get("waitlistNo"));
+        m.put("waitlistNo", "waitlist".equals(st)
+                ? db.count("select " + WAITLIST_POSITION + " from kg_activity_signup g where g.signup_id=:s", p("s", signupId))
+                : null);
         m.put("name", s.get("name"));
         m.put("phoneMasked", maskPhone(str(s.get("phone"))));
         m.put("createTimeText", StaffSupport.fmt(dt(s.get("createTime")), "yyyy-MM-dd HH:mm:ss"));
@@ -1502,31 +1503,25 @@ public class KgActivityService implements KgPayListener
 
     /**
      * 我收藏的活动（「我的活动 → 收藏」页签）：还能报名的在最前，其次是没结束但报不了的（截止 / 暂停 / 进行中），各自按报名截止（没设截止按开始时间）由近到远；
-     * 已结束 / 已取消的放后面、标灰（ended = true）。待审核 / 驳回 / 草稿（别人看不到的）和已删除的不列。
+     * 往期活动在报名人的历史记录里查看。
      */
     public List<Map<String, Object>> favorites(Long me)
     {
         List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
-        String over = "(a.status in ('ended','cancelled') or coalesce(a.end_time, date_add(a.start_time, interval 4 hour)) <= now())";
         for (Map<String, Object> a : db.list("select a.* from kg_favorite f join kg_activity a on a.activity_id = f.target_id "
-                + "where f.target_type = 'activity' and f.app_user_id = :u and a.del_flag = '0' and a.status in ('open','paused','closed','ended','cancelled') "
-                + "and " + KgCommunityFeature.USER_ACTIVITY_VISIBLE_SQL + " order by " + over + ", (a.status <> 'open' or coalesce(a.deadline, a.start_time) <= now()), "
-                + "case when " + over + " then null else coalesce(a.deadline, a.start_time) end, a.start_time desc, a.activity_id desc limit 100",
+                + "where f.target_type = 'activity' and f.app_user_id = :u and " + LISTABLE
+                + " order by (a.status <> 'open' or coalesce(a.deadline, a.start_time) <= now()), "
+                + "coalesce(a.deadline, a.start_time), a.start_time desc, a.activity_id desc limit 100",
                 p("u", me)))
         {
             Map<String, Object> m = card(a);
             String ph = str(m.get("phase"));
-            Date e = a.get("endTime") == null ? null : dt(a.get("endTime"));
-            Date s = dt(a.get("startTime"));
-            Date until = e != null ? e : (s == null ? null : new Date(s.getTime() + 4 * 3600_000L));
-            boolean ended = Arrays.asList("ended", "cancelled").contains(ph) || (until != null && !until.after(new Date()));
+            if ("ended".equals(ph) || "cancelled".equals(ph)) continue;
             m.put("favorited", true);
-            m.put("ended", ended);
-            m.put("state", ended ? ("cancelled".equals(ph) ? "已取消" : "已结束") : phaseLabel(ph));
-            m.put("stateTone", ended ? "blue" : ("open".equals(ph) ? "green" : "ochre"));
-            // 卡片下方一行：还能报名的写截止时间，其余写当前阶段
-            m.put("deadlineNote", ended ? (("cancelled".equals(ph)) ? "活动已取消" : "活动已结束")
-                    : ("open".equals(ph) ? ("开始前".equals(m.get("deadlineText")) ? "开始前都可报名" : "报名截止 " + m.get("deadlineText")) : phaseLabel(ph)));
+            m.put("ended", false);
+            m.put("state", phaseLabel(ph));
+            m.put("stateTone", "open".equals(ph) ? "green" : "ochre");
+            m.put("deadlineNote", "open".equals(ph) ? ("开始前".equals(m.get("deadlineText")) ? "开始前都可报名" : "报名截止 " + m.get("deadlineText")) : phaseLabel(ph));
             out.add(m);
         }
         return out;
@@ -1582,10 +1577,10 @@ public class KgActivityService implements KgPayListener
         }
         boolean done = "done".equals(tab);
         // 「已结束」页签：活动结束后仍在退款审核中 / 候补中 / 待支付的报名也要留在这里（原先两个页签都不显示，用户找不到自己的退款进度）
-        String cond = done ? "(g.status in ('confirmed','pending_payment','waitlist','refund_pending','refunding') and coalesce(a.end_time, date_add(a.start_time, interval 4 hour)) <= now()) "
+        String cond = done ? "(g.status in ('confirmed','pending_payment','waitlist','refund_pending','refunding') and (a.status in ('ended','cancelled') or coalesce(a.end_time, date_add(a.start_time, interval 4 hour)) <= now())) "
                 + "or g.status in ('refunded','cancelled','closed')"
-                : "g.status in ('pending_payment','confirmed','waitlist','refund_pending','refunding') and coalesce(a.end_time, date_add(a.start_time, interval 4 hour)) > now()";
-        for (Map<String, Object> r : db.list("select a.*, g.signup_id, g.status g_status, g.waitlist_no from kg_activity_signup g join kg_activity a on a.activity_id = g.activity_id "
+                : "g.status in ('pending_payment','confirmed','waitlist','refund_pending','refunding') and a.status not in ('ended','cancelled') and coalesce(a.end_time, date_add(a.start_time, interval 4 hour)) > now()";
+        for (Map<String, Object> r : db.list("select a.*, g.signup_id, g.status g_status, " + WAITLIST_POSITION + " as queue_position from kg_activity_signup g join kg_activity a on a.activity_id = g.activity_id "
                 + "where g.app_user_id = :u and a.del_flag = '0' and " + VISIBLE_SIGNUP_SQL + " and (" + cond + ") order by a.start_time" + (done ? " desc" : "") + " limit 50", p("u", me)))
         {
             Map<String, Object> m = card(r);
@@ -1593,7 +1588,7 @@ public class KgActivityService implements KgPayListener
             m.put("signupId", r.get("signupId"));
             m.put("signupStatus", gs);
             m.put("canHide", Arrays.asList("cancelled", "refunded", "closed").contains(gs));
-            m.put("state", "waitlist".equals(gs) ? "候补第" + r.get("waitlistNo") + "位" : (done && "confirmed".equals(gs) ? "已完成" : SIGNUP_LABEL.get(gs)));
+            m.put("state", "waitlist".equals(gs) ? "候补第" + r.get("queuePosition") + "位" : (done && "confirmed".equals(gs) ? "已完成" : SIGNUP_LABEL.get(gs)));
             m.put("stateTone", "confirmed".equals(gs) ? "green" : ("pending_payment".equals(gs) || "waitlist".equals(gs) ? "ochre" : "blue"));
             m.put("attend", num(r.get("signed")) + "人已报名");
             m.put("cancel", done ? null : ("pending_payment".equals(gs) ? "去支付" : (Arrays.asList("confirmed", "waitlist").contains(gs) ? "取消报名" : null)));
@@ -2065,7 +2060,7 @@ public class KgActivityService implements KgPayListener
             }
             else if ("waitlist".equals(st))
             {
-                v.put("tag", "候补" + r.get("waitlistNo"));
+                v.put("tag", "候补" + (waiting.size() + 1));
                 waiting.add(v);
             }
             else if ("refund_pending".equals(st))

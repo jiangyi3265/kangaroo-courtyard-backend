@@ -50,7 +50,8 @@ class KgStaySafetyBoundaryTest {
  @Test void disabledAccountCannotCreatePersonalOrder(){assertInactive(p("status","1","delFlag","0"));}
  @Test void activeAccountLockPrecedesIdempotentReplay(){
   when(db.one(startsWith("select order_no"),anyMap())).thenReturn(p("orderNo","Srepeat","status","pending_payment","payFen",5815L));
-  assertEquals("Srepeat",service.create(7L,body()).get("orderNo"));InOrder seq=inOrder(db);
+  Map<String,Object> replay=service.create(7L,body());
+  assertEquals("Srepeat",replay.get("orderNo"));assertEquals(true,replay.get("recoveredOrder"));InOrder seq=inOrder(db);
   seq.verify(db).one(contains("from kg_app_user where user_id=:u for update"),eq(p("u",7L)));
   seq.verify(db).one(startsWith("select order_no"),anyMap());verify(db,never()).count(anyString(),anyMap());noWrites();
  }

@@ -68,6 +68,12 @@ class KgMessageReviewResultPrefTest
         }
     }
 
+    @Test void staffReviewSurvivesActivityMuteAndUsesWorkTemplate() {
+        s.send(3L,"staff","system","有商家活动待审核","待审核","activity",7L,"/pages/staff/service-activities?id=7");
+        verify(mapper).insertKgMessage(any(KgMessage.class));
+        verify(subscribe).push(eq(3L),eq("work_task"),anyString(),anyString(),anyString(),any());
+    }
+
     @Test
     void ordinaryNoticesKeepTheirSwitch()
     {
@@ -101,8 +107,8 @@ class KgMessageReviewResultPrefTest
         }
         verify(mapper, times(REVIEW_RESULTS.length)).insertKgMessage(any(KgMessage.class));
         verify(jdbc, never()).one(startsWith("select enabled from kg_notify_pref"), anyMap());
-        // 订阅消息照旧按原来的开关键选模板
-        verify(subscribe, times(7)).push(eq(3L), eq("community"), anyString(), anyString(), anyString(), any());
+        // 审核结果由独立的订阅场景分发，站内互动偏好不影响审核通知。
+        verify(subscribe, times(7)).push(eq(3L), eq("account"), anyString(), anyString(), anyString(), any());
         verify(subscribe, times(2)).push(eq(3L), eq("activity"), anyString(), anyString(), anyString(), any());
         verify(subscribe, times(4)).push(eq(3L), eq("apply_progress"), anyString(), anyString(), anyString(), any());
     }

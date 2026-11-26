@@ -26,6 +26,7 @@ import com.ruoyi.kangaroo.domain.KgJob;
 import com.ruoyi.kangaroo.enums.JobStatus;
 import com.ruoyi.kangaroo.mapper.KgJobMapper;
 import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.community.ApplicationTripStage;
 import com.ruoyi.kangaroo.ext.core.KgJobReviewDimensions;
 import com.ruoyi.kangaroo.ext.community.KgCommunityGuard;
 import com.ruoyi.kangaroo.ext.staff.StaffSupport;
@@ -165,14 +166,14 @@ public class KgUserHubService
     public List<Map<String, Object>> orders(Long me, String tab)
     {
         List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
-        for (Map<String, Object> a : db.list("select a.app_id, a.status, a.arrival_date, a.stay_days, a.submit_time, j.job_type, j.title, j.city, j.cover, j.salary_min, "
+        for (Map<String, Object> a : db.list("select a.app_id, a.status, coalesce(a.offboard_time,a.volunteer_done_time) work_end_time, ar.app_id arrival_record_id, ar.arrive_date reported_arrival, a.arrival_date, a.stay_days, a.submit_time, j.job_type, j.title, j.city, j.cover, j.salary_min, "
                 + "j.salary_max, j.salary_unit, j.store_id, (select count(*) from kg_review v where v.biz_type = 'application' and v.biz_id = a.app_id and v.app_user_id = :u) reviewed, "
                 // 能不能评价：和待评价、提交校验同一口径（会员规则下换工 / 兼职要门店确认完成，全职入职即可）
                 + "(case when " + appReviewableSql() + " then 1 else 0 end) review_ok, "
                 + "(select count(*) from kg_online_submission x where x.app_id = a.app_id) submission_count, "
                 + "(select s.status from kg_online_settlement s where s.app_id = a.app_id) settlement_status, "
                 + "(select s.amount_fen from kg_online_settlement s where s.app_id = a.app_id) settlement_fen "
-                + "from kg_application a join kg_job j on j.job_id = a.job_id where a.app_user_id = :u and a.del_flag = '0' "
+                + "from kg_application a join kg_job j on j.job_id = a.job_id left join kg_app_arrival ar on ar.app_id=a.app_id where a.app_user_id = :u and a.del_flag = '0' "
                 + "and (a.status <> 'withdrawn' or (j.job_type = 'online' and (exists (select 1 from kg_online_submission x where x.app_id = a.app_id) "
                 + "or exists (select 1 from kg_online_settlement s where s.app_id = a.app_id)))) order by a.app_id desc limit 50",
                 p("u", me)))
@@ -182,11 +183,13 @@ public class KgUserHubService
             boolean online = "online".equals(jt);
             String settlement = str(a.get("settlementStatus"));
             boolean retainedWork = online && (num(a.get("submissionCount")) > 0 || !settlement.isEmpty());
-            // 报名状态机里没有 completed，走完流程的终点是 onboarded；原先只认 completed，岗位报名永远不会显示「已完成」
-            boolean done = online ? "confirmed".equals(settlement) : "onboarded".equals(st) || "completed".equals(st);
+            boolean ended = a.get("workEndTime") != null;
+            boolean done = online ? "confirmed".equals(settlement) : "completed".equals(st) || ("onboarded".equals(st) && ended);
             // 撤回不抹掉已发生的成果或债务；有未结清结算时仍归入进行中，金额使用结算快照。
             boolean closed = Arrays.asList("withdrawn", "review_rejected", "terminated").contains(st) && settlement.isEmpty();
-            String status = done ? "已完成" : (closed ? "已结束" : "进行中");
+            String statusGroup = done ? "已完成" : (closed ? "已结束" : "进行中");
+            String status = online ? statusGroup : ApplicationTripStage.label(st, ended,
+                    ApplicationTripStage.arrivalStep(a.get("arrivalRecordId") != null, a.get("reportedArrival"), a.get("arrivalDate")));
             String type = "volunteer".equals(jt) ? "换工" : ("parttime".equals(jt) ? "兼职" : ("fulltime".equals(jt) ? "全职" : "在线"));
             long days = Math.max(1, num(a.get("stayDays")));
             String date = a.get("arrivalDate") == null ? "到岗日期待定" : md(a.get("arrivalDate")) + "—" + md(LocalDate.parse(str(a.get("arrivalDate")).substring(0, 10)).plusDays(days - 1).toString())
@@ -197,6 +200,7 @@ public class KgUserHubService
                     status, done ? "green" : (closed ? "gray" : "indigo"), str(a.get("title")), online ? "全国远程" : str(a.get("city")), online ? onlineDate : date,
                     online && !settlement.isEmpty() ? yuan(num(a.get("settlementFen"))) : (a.get("salaryMin") == null ? "面议" : new java.math.BigDecimal(String.valueOf(a.get("salaryMin"))).stripTrailingZeros().toPlainString()),
                     online && !settlement.isEmpty() ? "元" : str(a.get("salaryUnit")), str(a.get("cover")), str(a.get("submitTime")));
+            o.put("statusGroup", statusGroup);
             o.put("signed", !"online".equals(jt) && "contract_signed".equals(st) ? "已签责任书" : null);
             List<Map<String, Object>> b = (List<Map<String, Object>>) o.get("btns");
             // 已约面试及之后（面试、双向确认、签约）的进度在面试页：那里才有面试后反馈、意向确认与责任书入口。
@@ -313,7 +317,8 @@ public class KgUserHubService
             List<Map<String, Object>> f = new ArrayList<Map<String, Object>>();
             for (Map<String, Object> o : out)
             {
-                if (tab.equals(o.get("status")) || ("已完成".equals(tab) && Arrays.asList("已结束", "未到店").contains(o.get("status")))
+                Object group = o.getOrDefault("statusGroup", o.get("status"));
+                if (tab.equals(group) || tab.equals(o.get("status")) || ("已完成".equals(tab) && Arrays.asList("已结束", "未到店").contains(group))
                         || ("退款".equals(tab) && "已取消".equals(o.get("status"))))
                 {
                     f.add(o);
@@ -1209,12 +1214,19 @@ public class KgUserHubService
     public Map<String, Object> team(Long me, Long jobId)
     {
         com.ruoyi.kangaroo.ext.community.KgCommunityFeature.requirePrivateChat(db);
+        Map<String,Object> team = visibleTeam(me, jobId);
+        if (team == null) throw new ServiceException("岗位不存在或已下架", 404);
+        return team;
+    }
+
+    private Map<String,Object> visibleTeam(Long me, Long jobId)
+    {
         // 与详情页共用可见性和名额口径：暂停招聘仍可分享，换宿报名成功即占位。
         KgJob job = jobMapper.selectKgJobByJobId(jobId);
         if (job == null || !JobStatus.visibleToApp(job.getStatus()))
-            throw new ServiceException("岗位不存在或已下架", 404);
+            return null;
         Map<String, Object> store = db.one("select store_name from kg_store where store_id=:s and status='0' and del_flag='0'", p("s", job.getStoreId()));
-        if (store == null) throw new ServiceException("岗位不存在或已下架", 404);
+        if (store == null) return null;
         Map<String, Object> j = p("jobId", job.getJobId(), "title", job.getTitle(), "city", job.getCity(),
                 "cover", job.getCover(), "jobType", job.getJobType(), "headcount", job.getHeadcount(),
                 "hiredCount", job.getHiredCount(), "storeId", job.getStoreId(), "boardType", job.getBoardType(),
@@ -1265,16 +1277,26 @@ public class KgUserHubService
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> joinTeam(Long me, Long jobId, boolean visible)
     {
-        if (visible) com.ruoyi.kangaroo.ext.community.KgCommunityFeature.requirePrivateChat(db);
+        if (!visible)
+        {
+            db.update("update kg_team_member set visible='0' where job_id=:j and app_user_id=:u",p("j",jobId,"u",me));
+            if (com.ruoyi.kangaroo.ext.community.KgCommunityFeature.isEnabled(db, com.ruoyi.kangaroo.ext.community.KgCommunityFeature.PRIVATE_KEY))
+            {
+                Map<String,Object> team = visibleTeam(me, jobId);
+                if (team != null) return team;
+            }
+            return p("joined",false);
+        }
+        com.ruoyi.kangaroo.ext.community.KgCommunityFeature.requirePrivateChat(db);
         Map<String, Object> a = db.one("select app_id from kg_application where job_id = :j and app_user_id = :u and del_flag = '0' and status not in ('withdrawn','review_rejected','terminated') "
                 + "order by app_id desc limit 1", p("j", jobId, "u", me));
-        if (a == null && visible)
+        if (a == null)
         {
             throw new ServiceException("报名这个岗位后才能加入同行队伍", 403);
         }
-        db.update("insert into kg_team_member (job_id, app_user_id, app_id, visible, create_time) values (:j, :u, :a, :v, now()) "
-                + "on duplicate key update visible = :v, app_id = coalesce(:a, app_id)", p("j", jobId, "u", me, "a", a == null ? null : a.get("appId"), "v", visible ? "1" : "0"));
-        return !visible && !com.ruoyi.kangaroo.ext.community.KgCommunityFeature.isEnabled(db, com.ruoyi.kangaroo.ext.community.KgCommunityFeature.PRIVATE_KEY) ? p("joined",false) : team(me, jobId);
+        db.update("insert into kg_team_member (job_id, app_user_id, app_id, visible, create_time) values (:j, :u, :a, '1', now()) "
+                + "on duplicate key update visible = '1', app_id = :a", p("j", jobId, "u", me, "a", a.get("appId")));
+        return team(me, jobId);
     }
 
     // ---------------------------------------------------------------- 新机会订阅 + 推送
@@ -2075,20 +2097,32 @@ public class KgUserHubService
         Map<String, Object> sign = db.one("select signer_name, id_last4, signed_time, content_hash, version, agreement_no, content_snapshot, merchant_signer, merchant_signed_time from kg_contract_sign where app_id = :a", p("a", appId));
         m.put("sign", sign);
         // 仅新换工协议走双方确认。已签旧版继续展示旧版，不能把旧签名套在新正文上。
-        if ("volunteer".equals(a.get("jobType")) && (sign == null || VolunteerAgreement.VERSION.equals(sign.get("version")))) {
+        boolean volunteer = "volunteer".equals(a.get("jobType"));
+        if (volunteer && sign == null) {
             Map<String,Object> vc = volunteerContracts.view(me,appId);
             m.put("tripartite", vc);
             m.put("terms", Arrays.asList(p("icon","shield-check","title",VolunteerAgreement.TITLE,"desc",VolunteerAgreement.BODY)));
             m.put("version", VolunteerAgreement.VERSION);
+            m.put("hash", sha256(VolunteerAgreement.VERSION + "\n" + VolunteerAgreement.BODY));
         } else if (sign != null) {
             m.put("version",sign.get("version")); m.put("hash",sign.get("contentHash"));
             if (sign.get("contentSnapshot") != null) m.put("terms",Arrays.asList(p("icon","shield-check","title","签署时的协议原文","desc",sign.get("contentSnapshot"))));
             else if ("2026-09".equals(sign.get("version"))) {
                 terms.get(4).put("desc","门店确认录用后可为你申请投保，是否已投保以本页「保单信息」为准；未显示保单号前，建议自行购买意外险。");
             }
+            if (volunteer && !str(sign.get("agreementNo")).isEmpty()) {
+                Map<String,Object> vc = volunteerContracts.view(me,appId);
+                Object record = vc.get("record");
+                if (record instanceof Map && sign.get("agreementNo").equals(((Map<?,?>)record).get("agreementNo"))) {
+                    vc.put("version",sign.get("version"));
+                    vc.put("body",((Map<?,?>)record).get("contentMasked"));
+                    m.put("tripartite",vc);
+                }
+            }
         }
         m.put("signerDefault", a.get("realName"));
         Map<String, Object> arr = db.one("select * from kg_app_arrival where app_id = :a", p("a", appId));
+        m.put("arrivalStep", ApplicationTripStage.arrivalStep(arr != null, arr == null ? null : arr.get("arriveDate"), a.get("arrivalDate")));
         if (arr == null)
         {
             arr = new LinkedHashMap<String, Object>();
@@ -2245,6 +2279,7 @@ public class KgUserHubService
         Object rawTickets = b.get("tickets");
         if (rawTickets != null && !(rawTickets instanceof List)) throw new ServiceException("票据应为图片列表", 422);
         List<?> rawList = rawTickets == null ? java.util.Collections.emptyList() : (List<?>)rawTickets;
+        if (rawList.isEmpty()) throw new ServiceException("请至少上传一张交通凭证图片", 422);
         if (rawList.size() > 6) throw new ServiceException("最多上传6张票据", 422);
         List<String> tickets = new ArrayList<String>();
         for (Object ref : rawList) {

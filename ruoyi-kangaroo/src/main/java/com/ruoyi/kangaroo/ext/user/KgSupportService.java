@@ -18,6 +18,7 @@ import com.ruoyi.kangaroo.ext.KgJdbc;
 import com.ruoyi.kangaroo.ext.community.KgActivityService;
 import com.ruoyi.kangaroo.ext.staff.StaffSupport;
 import com.ruoyi.kangaroo.ext.stay.KgStayOrderService;
+import com.ruoyi.kangaroo.security.AppRateLimiter;
 import com.ruoyi.kangaroo.util.InsuranceState;
 
 /**
@@ -58,6 +59,9 @@ public class KgSupportService
 
     @Autowired
     private StaffSupport support;
+
+    @Autowired
+    private AppRateLimiter limiter;
 
     static String str(Object v)
     {
@@ -489,7 +493,7 @@ public class KgSupportService
             }
             case "points":
                 // 之前回答「积分暂未开放」；现在积分能得（换工换宿 / 门店任务 / 邀请朋友）也能花（加急投递），优惠券仍未开放
-                text = "完成换工换宿、门店任务，或邀请朋友完成第一次换工 / 线上任务，都能得积分；积分可以用来加急投递报名。可用积分和明细在「我的 → 会员信息」查看。优惠券暂未开放。";
+                text = "完成换工、门店任务，或邀请朋友完成第一次换工 / 线上任务，都能得积分；积分可以用来加急投递报名。可用积分和明细在「我的 → 会员信息」查看。优惠券暂未开放。";
                 links.add(link("查看我的积分", "/pages/profile/index?s=3"));
                 links.add(link("邀请朋友", "/pages/profile/invite"));
                 break;
@@ -706,23 +710,66 @@ public class KgSupportService
         }
         // Serialize quota and personal-data writes with account erasure.
         com.ruoyi.kangaroo.util.AccountState.requireActive(db, me);
-        if (db.count("select count(*) from kg_support_ticket where app_user_id = :u and status = 'open'", p("u", me)) >= 5)
-        {
-            throw new ServiceException("你已有 5 个待处理的工单，请等待客服回复", 409);
-        }
         Map<String, Object> row = new LinkedHashMap<String, Object>();
         row.put("app_user_id", me);
-        row.put("context", StaffSupport.cut(str(b.get("context")), 16));
+        Map<String,Object> source = b;
+        String summary = str(b.get("summary"));
+        if (b.get("followUpTicketId") != null)
+        {
+            Long originalId = KgJdbc.asLong(b.get("followUpTicketId"));
+            source = ticketDetail(me, originalId);
+            String originalSummary = str(source.get("summary"));
+            summary = "追问工单 " + originalId + "：" + (originalSummary.isEmpty() ? str(source.get("question")) : originalSummary);
+        }
+        row.put("context", StaffSupport.cut(str(source.get("context")), 16));
         row.put("question", q);
         // 标记只由服务端按真实身份加：用户自己写进摘要的一律去掉，追问时带过来的原摘要也不会叠两层
-        String sum = str(b.get("summary")).replace(STAFF_MARK, "");
+        String sum = summary.replace(STAFF_MARK, "");
         row.put("summary", StaffSupport.cut(staff ? STAFF_MARK + sum : sum, 500));
-        row.put("related", StaffSupport.cut(str(b.get("related")), 500));
+        row.put("related", StaffSupport.cut(str(source.get("related")), 500));
+        String key = null;
+        if (b.get("requestId") != null)
+        {
+            Object raw = b.get("requestId");
+            if (!(raw instanceof String) || !((String)raw).matches("[a-z0-9_-]{16,64}"))
+                throw new ServiceException("工单提交标识不正确", 422);
+            key = "ticket:" + me + ":" + raw;
+            if (!db.claimIdem(key,"support_ticket"))
+            {
+                Map<String,Object> old = db.one("select t.ticket_id,t.question,t.context,t.summary,t.related from kg_idempotency i "
+                        + "join kg_support_ticket t on t.ticket_id=i.biz_id and t.app_user_id=:u "
+                        + "where i.idem_key=:k and i.biz_type='support_ticket' for update",p("u",me,"k",key));
+                if (old == null || !q.equals(str(old.get("question"))) || !str(row.get("context")).equals(str(old.get("context")))
+                        || !str(row.get("summary")).equals(str(old.get("summary")))
+                        || !ticketRelatedRef(row.get("related")).equals(ticketRelatedRef(old.get("related"))))
+                    throw new ServiceException("该标识已用于另一张工单，请核对后重新提交",409);
+                return ticketReceipt(KgJdbc.asLong(old.get("ticketId")));
+            }
+        }
+        limiter.check("support:ticket",String.valueOf(me),10,3600,"提交太频繁了，稍后再试");
+        if (db.count("select count(*) from kg_support_ticket where app_user_id = :u and status = 'open'", p("u", me)) >= 5)
+            throw new ServiceException("你已有 5 个待处理的工单，请等待客服回复", 409);
         row.put("status", "open");
         row.put("create_time", new Date());
         long id = db.insert("kg_support_ticket", row);
+        if (key != null && db.update("update kg_idempotency set biz_id=:id where idem_key=:k and biz_type='support_ticket' and biz_id is null",
+                p("id",id,"k",key)) != 1)
+            throw new ServiceException("工单提交结果待确认，请重新提交",409);
+        return ticketReceipt(id);
+    }
+
+    // 同一订单的名称可能在网络恢复后才加载完成，重试按订单号辨认。
+    private static String ticketRelatedRef(Object related)
+    {
+        String text = str(related);
+        int end = text.indexOf('　');
+        return text.startsWith("订单：") && end > 0 ? text.substring(0,end) : text;
+    }
+
+    private Map<String,Object> ticketReceipt(long id)
+    {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
-        m.put("ticketId", id);
+        m.put("ticketId", clientTicketId(id));
         m.put("message", "已提交人工客服，工作日 9:00–18:00 处理，回复会发到消息中心");
         return m;
     }
@@ -750,19 +797,39 @@ public class KgSupportService
         List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
         for (Map<String, Object> r : db.list("select * from kg_support_ticket where app_user_id = :u order by ticket_id desc limit 20", p("u", me)))
         {
-            Map<String, Object> m = new LinkedHashMap<String, Object>();
-            m.put("ticketId", r.get("ticketId"));
-            m.put("question", r.get("question"));
-            // 身份标记是给客服看的，用户自己的工单页不显示
-            m.put("summary", r.get("summary") == null ? null : str(r.get("summary")).replace(STAFF_MARK, ""));
-            m.put("status", r.get("status"));
-            m.put("statusLabel", "open".equals(str(r.get("status"))) ? "处理中" : ("replied".equals(str(r.get("status"))) ? "已回复" : "已关闭"));
-            m.put("reply", r.get("reply"));
-            m.put("time", StaffSupport.fmt(StaffSupport.parse(r.get("createTime")), "MM-dd HH:mm"));
-            m.put("satisfaction", r.get("satisfaction"));
-            out.add(m);
+            out.add(ticketView(r));
         }
         return out;
+    }
+
+    public Map<String,Object> ticketDetail(Long me, Long ticketId)
+    {
+        Map<String,Object> row = db.must("select * from kg_support_ticket where ticket_id=:t and app_user_id=:u",
+                p("t", ticketId, "u", me), "未找到这份工单");
+        return ticketView(row);
+    }
+
+    private Map<String,Object> ticketView(Map<String,Object> r)
+    {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("ticketId", clientTicketId(KgJdbc.asLong(r.get("ticketId"))));
+        m.put("context", r.get("context"));
+        m.put("related", r.get("related"));
+        m.put("question", r.get("question"));
+        // 身份标记是给客服看的，用户自己的工单页不显示
+        m.put("summary", r.get("summary") == null ? null : str(r.get("summary")).replace(STAFF_MARK, ""));
+        m.put("status", r.get("status"));
+        m.put("statusLabel", "open".equals(str(r.get("status"))) ? "处理中" : ("replied".equals(str(r.get("status"))) ? "已回复" : "已关闭"));
+        m.put("reply", r.get("reply"));
+        m.put("time", StaffSupport.fmt(StaffSupport.parse(r.get("createTime")), "MM-dd HH:mm"));
+        m.put("satisfaction", r.get("satisfaction"));
+        return m;
+    }
+
+    // 常用小编号保留原 API 数字类型。超过 JavaScript 精确整数范围的编号以十进制文本传给页面。
+    private static Object clientTicketId(Long id)
+    {
+        return id != null && id > 9_007_199_254_740_991L ? id.toString() : id;
     }
 
     public String rate(Long me, Long ticketId, int score)
@@ -792,8 +859,10 @@ public class KgSupportService
         if (identity == null) throw new ServiceException("工单不存在", 404);
         Long owner = KgJdbc.asLong(identity.get("appUserId"));
         com.ruoyi.kangaroo.util.AccountState.requireActive(db, owner);
-        Map<String, Object> r = db.must("select app_user_id, question, context, summary from kg_support_ticket where ticket_id = :t and app_user_id = :u for update",
+        Map<String, Object> r = db.must("select app_user_id, question, context, summary, status from kg_support_ticket where ticket_id = :t and app_user_id = :u for update",
                 p("t", ticketId, "u", owner), "工单不存在或归属已变化");
+        // 锁住后再看一次状态：页面打开时还能回、提交时已被关闭的，不再改成「已回复」也不发通知（11-24 客服工作台复查）
+        if ("closed".equals(str(r.get("status")))) throw new ServiceException("工单已关闭，不能再回复，请刷新后查看");
         db.update("update kg_support_ticket set reply = :r, status = 'replied', replied_by = :by, replied_time = now(), update_time = now() where ticket_id = :t",
                 p("r", StaffSupport.cut(t, 1000), "by", operator, "t", ticketId));
         Long uid = KgJdbc.asLong(r.get("appUserId"));

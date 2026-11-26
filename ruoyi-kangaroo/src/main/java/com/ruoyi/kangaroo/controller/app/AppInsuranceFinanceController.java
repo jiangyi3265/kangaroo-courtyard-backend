@@ -17,10 +17,17 @@ public class AppInsuranceFinanceController {
  @GetMapping("/context") public AjaxResult context(@RequestParam(required=false) Long storeId){return AjaxResult.success(finance.context(storeId));}
  @GetMapping("/account") public AjaxResult account(){return AjaxResult.success(finance.account());}
  @GetMapping("/applies") public AjaxResult list(@RequestParam(required=false) Long storeId){return AjaxResult.success(finance.list(storeId));}
+ @GetMapping("/applications/{appId}") public AjaxResult application(@PathVariable long appId){return AjaxResult.success(finance.forApplication(appId));}
+ @GetMapping("/city-refunds") public AjaxResult cityRefunds(){return AjaxResult.success(finance.cityRefunds());}
+ @GetMapping("/refund-tasks") public AjaxResult refundTasks(@RequestParam(required=false) Long storeId){return AjaxResult.success(finance.refundTasks(storeId));}
  @GetMapping("/applies/{id}") public AjaxResult detail(@PathVariable long id){return AjaxResult.success(finance.detail(id,false));}
  @PostMapping("/applies") public AjaxResult create(@RequestBody Map<String,Object>b){return AjaxResult.success(finance.create(b));}
  @PostMapping("/applies/{id}/pay") public AjaxResult pay(@PathVariable long id){return AjaxResult.success(finance.resume(id));}
  @PostMapping("/applies/{id}/cancel") public AjaxResult cancel(@PathVariable long id){return AjaxResult.success(finance.cancel(id));}
  @PostMapping("/applies/{id}/refund") public AjaxResult refund(@PathVariable long id,@RequestBody Map<String,Object>b){return AjaxResult.success(finance.requestRefund(id,b));}
+ @PostMapping("/applies/{id}/refund/{rid}/{step:add|verify|pay|verifyPay}")
+ public AjaxResult departure(@PathVariable long id,@PathVariable long rid,@PathVariable String step,@RequestBody Map<String,Object>b){
+  return AjaxResult.success(finance.departure(id,rid,b,step));
+ }
  @PostMapping("/applies/{id}/policy") public AjaxResult policy(@PathVariable long id,@RequestBody Map<String,Object>b){return AjaxResult.success(finance.register(id,b,false,null));}
 }

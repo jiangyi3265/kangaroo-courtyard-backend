@@ -75,6 +75,7 @@ class KgMerchantReviewFixesTest extends com.ruoyi.kangaroo.testsupport.WithJobPh
     {
         RolePhase.set(RolePhase.NEW);
         ReflectionTestUtils.setField(service, "db", db);
+        ReflectionTestUtils.setField(service, "merchantAgreements", mock(KgMerchantAgreements.class));
         ReflectionTestUtils.setField(service, "support", support);
         ReflectionTestUtils.setField(service, "cities", cities);
         ReflectionTestUtils.setField(service, "grants", grants);
@@ -119,6 +120,20 @@ class KgMerchantReviewFixesTest extends com.ruoyi.kangaroo.testsupport.WithJobPh
         return c;
     }
 
+    @Test
+    void merchantShareLinksDoNotGrantAccessToInternalTracking() {
+        KgJdbc jdbc = mock(KgJdbc.class);
+        KgStaffJobService jobs = jobService(jdbc, "喜洲");
+        StaffSupport.Ctx merchant = ctx(STORE_X, MERCHANT, StaffRole.MERCHANT);
+        for (String dim : Arrays.asList("channel","staff","manager")) {
+            assertEquals(403, code(() -> jobs.shareStats(merchant, null, dim)));
+            assertEquals(403, code(() -> jobs.shareStats(merchant, 77L, dim)));
+        }
+        verify(jdbc, never()).list(anyString(), anyMap());
+        when(jdbc.list(anyString(), anyMap())).thenReturn(Collections.emptyList());
+        assertNotNull(jobs.shareStats(ctx(STORE_X, MERCHANT, StaffRole.MANAGER), null, "staff").get("rows"));
+    }
+
     private Map<String, Object> request(String type, String status)
     {
         Map<String, Object> r = new HashMap<String, Object>(p("requestId", 500L, "requestType", type, "status", status, "city", "大理", "storeId", STORE_X,
@@ -131,6 +146,18 @@ class KgMerchantReviewFixesTest extends com.ruoyi.kangaroo.testsupport.WithJobPh
     {
         when(db.one(contains("from kg_staff_grant where app_user_id"), argThat(m -> m != null && Long.valueOf(uid).equals(m.get("u")))))
                 .thenReturn(p("status", status, "delFlag", "0", "roleCode", role));
+    }
+
+    @Test void saveIntakeNoteRequiresTheRequestStillToBePendingAtWriteTime() {
+        StaffSupport.Ctx reviewer = ctx(HOME_STORE, MANAGER, StaffRole.MANAGER);
+        Map<String, Object> row = request("managed", "pending_verify");
+        String update = "where request_id = :id and status = :pending and del_flag = '0'";
+        when(db.update(contains(update), anyMap())).thenReturn(1, 0);
+        assertEquals("已联系", service.intakeNote(reviewer, 500L, " 已联系 ").get("verifyNote"));
+        assertEquals(409, code(() -> service.intakeNote(reviewer, 500L, "过期的修改")));
+        row.put("status", "forwarded");
+        assertEquals(409, code(() -> service.intakeNote(reviewer, 500L, "已经转发")));
+        verify(db, times(2)).update(contains(update), argThat(m -> "pending_verify".equals(m.get("pending"))));
     }
 
     private static int code(org.junit.jupiter.api.function.Executable e)
@@ -407,6 +434,7 @@ class KgMerchantReviewFixesTest extends com.ruoyi.kangaroo.testsupport.WithJobPh
     private KgStaffJobService jobService(KgJdbc jdbc, String storeAddress)
     {
         KgStaffJobService s = new KgStaffJobService();
+        ReflectionTestUtils.setField(s, "merchantAgreements", mock(KgMerchantAgreements.class));
         ReflectionTestUtils.setField(s, "db", jdbc);
         ReflectionTestUtils.setField(s, "support", mock(StaffSupport.class));
         when(jdbc.must(contains("from kg_store"), anyMap(), anyString())).thenReturn(p("storeName", "喜洲小院", "city", "大理", "address", storeAddress, "cover", ""));
@@ -578,6 +606,10 @@ class KgMerchantReviewFixesTest extends com.ruoyi.kangaroo.testsupport.WithJobPh
         r.put("jobId", 88L);
         when(db.one(contains("from kg_job j"), anyMap())).thenReturn(new HashMap<String, Object>(p("jobStatus", "draft", "content", "打 13612345678", "requirement", "问 13512345678",
                 "deliverables", "发 13412345678", "criteria", "找 13312345678")));
+        CityLeadScope leads=mock(CityLeadScope.class);
+        ReflectionTestUtils.setField(service,"cityLeads",leads);
+        when(leads.town(any())).thenAnswer(i -> cities.jobCity(i.getArgument(0)));
+        when(leads.covers(1003L,STORE_X)).thenReturn(true);
         Map<String, Object> d = service.cityDetail(ctx(HOME_STORE, 1003L, StaffRole.CITY_LEAD), 500L);
         String all = d.toString();
         for (String phone : Arrays.asList("13812345678", "13912345678", "13712345678", "13612345678", "13512345678", "13412345678", "13312345678"))
@@ -846,4 +878,140 @@ class KgMerchantReviewFixesTest extends com.ruoyi.kangaroo.testsupport.WithJobPh
         assertTrue(up.contains("'kangaroo.merchant.staffRouting', 'off'"), "生产先关着，新版发布后再开");
         assertTrue(down.contains("delete from sys_config where config_key = 'kangaroo.merchant.staffRouting'"));
     }
+
+    @Test void vacancyDispatchesJobToCoveredLeadWithoutGrantAndWithoutBroadcast() {
+        staffByRole.get(StaffRole.MANAGER).clear();
+        when(support.coveredCityLeads(STORE_X)).thenReturn(Arrays.asList(MERCHANT,1234L));
+        Map<String,Object> result = service.dispatchJob(ctx(STORE_X,MERCHANT,"merchant"),77L,"volunteer","店内换工","说明");
+        assertEquals("dispatched",result.get("requestStatus"));
+        verify(support).notifyStaff(eq(1234L),anyString(),anyString(),anyString(),anyString(),eq(500L),eq("/pages/staff/jobs?storeId=30&jobId=77"));
+        verify(db,never()).insert(eq("kg_staff_grant"),anyMap());
+    }
+
+    @Test void oldUnassignedCanResumeOnlyWhileVacantAndRoutingEnabled() {
+        staffByRole.get(StaffRole.MANAGER).clear();
+        request("volunteer","unassigned").put("jobId",77L);
+        when(support.coveredCityLeads(STORE_X)).thenReturn(Arrays.asList(1234L));
+        StaffSupport.Ctx lead = ctx(STORE_X,1234L,"city_lead");
+        assertEquals("/pages/staff/jobs?jobId=77&storeId=30",service.resume(lead,500L).get("route"));
+        verify(support).op(eq(lead),eq("merchant_request_resume"),anyString(),anyString(),contains("500"),eq(true),isNull());
+        verify(support,never()).notifyStaff(anyLong(),anyString(),anyString(),anyString(),anyString(),anyLong(),anyString());
+        when(configs.selectConfigByKey(anyString())).thenReturn("off");
+        assertEquals(409,code(()->service.resume(lead,500L)));
+        verify(db,times(1)).update(contains("update kg_merchant_request set status"),anyMap());
+    }
+
+    private StaffSupport.Ctx actingLead() {
+        StaffSupport.Ctx c=ctx(STORE_X,1234L,"merchant_service");
+        c.actingFrom="city_lead";
+        com.ruoyi.kangaroo.security.StaffGrantView grant=new com.ruoyi.kangaroo.security.StaffGrantView();
+        grant.setRoleCode("city_lead");grant.setStoreId(STORE_X);grant.setActive(true);
+        c.me.setStaffGrants(Arrays.asList(grant));
+        return c;
+    }
+    @Test void disabledDispatchStillCompletesOwnAcceptedRequest() {
+        StaffSupport.Ctx lead=actingLead();
+        when(configs.selectConfigByKey(anyString())).thenReturn("off");
+        Map<String,Object> r=request("managed","accepted");r.put("serviceUserId",1234L);
+        service.serviceList(lead,null,null,1,20);
+        verify(db).page(contains("r.service_user_id=:me and r.status in ('accepted','done')"),anyMap(),any(),any());
+        assertEquals("done",service.serviceDone(lead,500L).get("requestStatus"));
+        r.put("status","forwarded");assertEquals(403,code(()->service.serviceAccept(lead,500L)));
+        r.put("status","accepted");r.put("serviceUserId",5678L);
+        assertEquals(403,code(()->service.serviceDone(lead,500L)));
+    }
+    @Test void storeNameOnlyUsesSelectedTownAndRejectsOwnProxy() {
+        StaffSupport.Ctx lead=actingLead();lead.role="manager";
+        assertEquals("pending_verify",service.intakeSubmit(lead,p("requestType","managed","storeName","待开通小院","content","代运营","contactName","店主","contactPhone","13900000000")).get("requestStatus"));
+        Map<String,Object> row=request("managed","pending_verify");row.put("storeId",null);
+        service.intakeDetail(lead,500L);
+        row.put("createBy","staff:1234");assertEquals(403,code(()->service.intakeDetail(lead,500L)));
+        row.put("createBy","staff:56");row.put("city","外地");assertEquals(403,code(()->service.intakeDetail(lead,500L)));
+    }
+    @Test void sharedRecruitmentCannotOpenAnyIntakeAction() {
+        StaffSupport.Ctx shared=ctx(STORE_X,MANAGER,"manager");shared.sharedRecruitment=true;
+        when(support.ctx(STORE_X)).thenReturn(shared);
+        for(String action:Arrays.asList("view","edit","audit","add")) assertEquals(403,code(()->service.managerCtx(STORE_X,action)));
+        assertFalse(service.hubCounts(shared).containsKey("intakePending"));
+    }
+    @Test void ordinaryManagerProxyRoutesToColleagueThenLeadThenPlatform() {
+        StaffSupport.Ctx manager=ctx(HOME_STORE,MANAGER,"manager");
+        Map<String,Object> body=p("requestType","managed","storeName","待开通","content","代运营","contactName","店主","contactPhone","13900000000");
+        staffByRole.get("manager").add(person(12L,HOME_STORE));
+        assertEquals("pending_verify",service.intakeSubmit(manager,body).get("requestStatus"));
+        verify(support).notifyStaff(eq(12L),anyString(),eq("有商家需求待核实"),anyString(),anyString(),anyLong(),anyString());
+        staffByRole.get("manager").remove(1);
+        staffByRole.put("city_lead",Collections.singletonList(person(77L,STORE_X)));
+        CityLeadScope scope=mock(CityLeadScope.class);ReflectionTestUtils.setField(service,"cityLeads",scope);
+        when(scope.stores(77L)).thenReturn(new LinkedHashMap<>(Collections.singletonMap(STORE_X,p("city","大理"))));
+        when(scope.town(any())).thenReturn("大理");
+        assertEquals("pending_verify",service.intakeSubmit(manager,body).get("requestStatus"));
+        verify(support).notifyStaff(eq(77L),anyString(),eq("有商家需求待核实"),anyString(),anyString(),anyLong(),anyString());
+        staffByRole.remove("city_lead");
+        assertEquals("unassigned",service.intakeSubmit(manager,body).get("requestStatus"));
+        verify(support,never()).notifyStaff(eq(MANAGER),anyString(),eq("有商家需求待核实"),anyString(),anyString(),anyLong(),anyString());
+    }
+    @Test void storeNameOnlyUsesCityManagerBeforeStandIn() {
+        staffByRole.get(StaffRole.MANAGER).clear();
+        CityGrantScope grants=mock(CityGrantScope.class);
+        ReflectionTestUtils.setField(service,"cityGrants",grants);
+        when(grants.holdersInTown("大理")).thenReturn(Arrays.asList(p("appUserId",12L,"storeId",18L,"roleCode","manager")));
+        service.intakeSubmit(actingLead(),p("requestType","managed","storeName","未绑定","content","代运营","contactName","店主","contactPhone","13900000000"));
+        verify(support).notifyStaff(eq(12L),anyString(),eq("有商家需求待核实"),anyString(),anyString(),eq(500L),eq("/pages/staff/intake?storeId=18&requestId=500"));
+    }
+    @Test void onlyPlatformHandoffSendsInformationalNoticeOnce() {
+        when(configs.selectConfigByKey(anyString())).thenReturn("off");
+        when(support.coveredCityLeads(STORE_X)).thenReturn(Arrays.asList(1234L));
+        when(db.claimIdem("merchant-platform:500:1234","merchant_platform")).thenReturn(true,false);
+        for(int i=0;i<2;i++) service.dispatchJob(ctx(STORE_X,MERCHANT,"merchant"),77L,"volunteer","招募","说明");
+        verify(support).notifyStaff(eq(1234L),anyString(),eq("商家需求已转平台"),anyString(),eq("merchant_request"),eq(500L),eq("/pages/staff/city?storeId=30&requestId=500"));
+    }
+    @Test void proxySubmitterIsNotToldAboutHisOwnPlatformHandoff() {
+        when(configs.selectConfigByKey(anyString())).thenReturn("off");
+        staffByRole.put(StaffRole.CITY_LEAD,new ArrayList<>(Arrays.asList(person(1234L,STORE_X),person(77L,STORE_X))));
+        CityLeadScope scope=mock(CityLeadScope.class);
+        ReflectionTestUtils.setField(service,"cityLeads",scope);
+        when(scope.stores(anyLong())).thenReturn(new LinkedHashMap<>(Collections.singletonMap(STORE_X,p("city","大理"))));
+        when(scope.town(any())).thenReturn("大理");
+        when(db.claimIdem(anyString(),eq("merchant_platform"))).thenReturn(true);
+        StaffSupport.Ctx lead=actingLead();lead.role="manager";
+        service.intakeSubmit(lead,p("requestType","managed","storeName","待开通小院","content","代运营","contactName","店主","contactPhone","13900000000"));
+        verify(support).notifyStaff(eq(77L),anyString(),eq("商家需求已转平台"),anyString(),eq("merchant_request"),eq(500L),anyString());
+        verify(support,never()).notifyStaff(eq(1234L),anyString(),eq("商家需求已转平台"),anyString(),anyString(),anyLong(),anyString());
+    }
+    @Test void revokedManagerCannotReceiveIntake() {
+        onGrantRow(MANAGER,"1","manager");
+        when(support.coveredCityLeads(STORE_X)).thenReturn(Arrays.asList(1234L));
+        assertEquals("pending_verify",service.onlineTaskCreated(ctx(STORE_X,MERCHANT,"merchant"),77L,"线上","说明").get("requestStatus"));
+        verify(support).notifyStaff(eq(1234L),anyString(),eq("有商家需求待核实"),anyString(),anyString(),eq(500L),contains("requestId=500"));
+        verify(support,never()).notifyStaff(eq(MANAGER),anyString(),anyString(),anyString(),anyString(),anyLong(),anyString());
+    }
+    @Test void activityVacancySkipsAuthorAndLastEditor() {
+        staffByRole.get(StaffRole.MERCHANT_SERVICE).clear();
+        when(support.coveredCityLeads(STORE_X)).thenReturn(Arrays.asList(MERCHANT,1234L,1235L));
+        when(db.one(contains("select app_user_id,update_by from kg_activity"),anyMap())).thenReturn(p("appUserId",MERCHANT,"updateBy","staff:1234"));
+        service.activityPending(88L,STORE_X,"测试店","活动","大理",MERCHANT);
+        verify(support).notifyStaff(eq(1235L),anyString(),anyString(),anyString(),eq("activity"),eq(88L),endsWith("storeId=30&id=88"));
+        verify(support,never()).notifyStaff(eq(1234L),anyString(),anyString(),anyString(),anyString(),anyLong(),anyString());
+    }
+    @Test void verifiedDemandFallsBackToEligibleServiceLeadOnly() {
+        request("managed","pending_verify").put("createBy","staff:1234");
+        staffByRole.get(StaffRole.MERCHANT_SERVICE).clear();
+        when(support.coveredCityLeads(STORE_X)).thenReturn(Arrays.asList(MERCHANT,1234L,1235L));
+        Map<String,Object> result=service.intakeForward(ctx(HOME_STORE,MANAGER,StaffRole.MANAGER),500L,null,null);
+        assertEquals("forwarded",result.get("requestStatus"));
+        verify(support).notifyStaff(eq(1235L),anyString(),anyString(),anyString(),eq("merchant_request"),eq(500L),eq("/pages/staff/service?storeId=30&requestId=500"));
+        verify(support,never()).notifyStaff(eq(1234L),anyString(),anyString(),anyString(),anyString(),anyLong(),anyString());
+        verify(db,never()).insert(eq("kg_staff_grant"),anyMap());
+    }
+
+    @Test void availableKeeperReceivesActivityBeforeCityLead() {
+        staffByRole.get(StaffRole.MERCHANT_SERVICE).clear();
+        when(db.one(contains("app_user_id,update_by from kg_activity"),anyMap())).thenReturn(p("appUserId",MERCHANT,"updateBy","staff:1234"));
+        when(support.reviewKeepers(STORE_X,MERCHANT,"staff:1234")).thenReturn(Collections.singleton(19L));
+        service.activityPending(88L,STORE_X,"测试店","活动","大理",MERCHANT);
+        verify(support).notifyStaff(eq(19L),anyString(),anyString(),anyString(),eq("activity"),eq(88L),eq("/pages/staff/service-activities?as=keeper&storeId=30&id=88"));
+        verify(support,never()).coveredCityLeads(STORE_X);
+    }
+
 }

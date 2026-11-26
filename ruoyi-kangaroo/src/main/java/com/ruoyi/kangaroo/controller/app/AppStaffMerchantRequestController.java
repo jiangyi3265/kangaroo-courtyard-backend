@@ -71,9 +71,9 @@ public class AppStaffMerchantRequestController
 
     @AppAuth(staff = true)
     @GetMapping("/intake/options")
-    public AjaxResult intakeOptions(@RequestParam(required = false) Long storeId)
+    public AjaxResult intakeOptions(@RequestParam(required = false) Long storeId, @RequestParam(required = false) Long requestId)
     {
-        return AjaxResult.success(requests.intakeOptions(requests.managerCtx(storeId, StaffPerms.VIEW)));
+        return AjaxResult.success(requests.intakeOptions(requests.managerCtx(storeId, StaffPerms.VIEW), requestId));
     }
 
     @AppAuth(staff = true)
@@ -125,7 +125,7 @@ public class AppStaffMerchantRequestController
     public AjaxResult dispatchedList(@RequestParam(required = false) Long storeId, @RequestParam(required = false) String status,
             @RequestParam(required = false) Integer pageNum, @RequestParam(required = false) Integer pageSize)
     {
-        return AjaxResult.success(requests.dispatchedList(requests.managerCtx(storeId, StaffPerms.VIEW), status, pageNum, pageSize));
+        return AjaxResult.success(requests.dispatchedList(requests.managerWorkCtx(storeId, StaffPerms.VIEW), status, pageNum, pageSize));
     }
 
     @AppAuth(staff = true)
@@ -237,6 +237,12 @@ public class AppStaffMerchantRequestController
     }
 
     @AppAuth(staff = true, cityLead = true)
+    @PostMapping("/city/requests/{requestId:[0-9]+}/resume")
+    public AjaxResult resume(@PathVariable Long requestId, @RequestParam Long storeId) {
+        return AjaxResult.success(requests.resume(requests.cityCtx(storeId),requestId));
+    }
+
+    @AppAuth(staff = true, cityLead = true)
     @GetMapping("/city/requests/{requestId:[0-9]+}")
     public AjaxResult cityDetail(@PathVariable Long requestId, @RequestParam(required = false) Long storeId)
     {
@@ -255,10 +261,10 @@ public class AppStaffMerchantRequestController
 
     @AppAuth(staff = true, merchant = true)
     @GetMapping("/merchant/requests")
-    public AjaxResult merchantList(@RequestParam(required = false) Long storeId, @RequestParam(required = false) String status,
+    public AjaxResult merchantList(@RequestParam(required = false) Long storeId, @RequestParam(required = false) String status, @RequestParam(required = false) String type,
             @RequestParam(required = false) Integer pageNum, @RequestParam(required = false) Integer pageSize)
     {
-        return AjaxResult.success(requests.merchantList(requests.merchantCtx(storeId), status, pageNum, pageSize));
+        return AjaxResult.success(requests.merchantList(requests.merchantCtx(storeId), status, type, pageNum, pageSize));
     }
 
     @AppAuth(staff = true, merchant = true)

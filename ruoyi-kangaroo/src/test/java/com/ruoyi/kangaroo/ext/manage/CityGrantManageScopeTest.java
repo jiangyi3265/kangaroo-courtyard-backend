@@ -40,6 +40,26 @@ class CityGrantManageScopeTest {
         assertEquals(Arrays.asList(1L),KgManageService.ids(manage.myStores(7L)));
     }
 
+    @Test void pendingNamedTaskRechecksMembershipButCanStillBeDeclined() {
+        KgTaskService tasks = new KgTaskService();
+        ReflectionTestUtils.setField(tasks,"db",db);
+        com.ruoyi.kangaroo.security.AppLoginUser user = new com.ruoyi.kangaroo.security.AppLoginUser();
+        user.setUserId(7L);
+        com.ruoyi.kangaroo.security.AppUserContext.set(user);
+        try {
+            Map<String,Object> task = KgJdbc.p("storeId",5L,"assignMode","staff","status","published","taskDate","2099-01-01");
+            when(db.must(anyString(),anyMap(),anyString())).thenReturn(task);
+            when(db.one(contains("from kg_task_assignee"),anyMap())).thenReturn(KgJdbc.p("id",2L,"status","pending"));
+            when(db.one(contains("from kg_staff_grant g join kg_store s"),anyMap())).thenReturn(KgJdbc.p("roleCode","manager"));
+            assertEquals(true,tasks.detail(1L).get("canClaim"));
+            when(db.one(contains("from kg_staff_grant g join kg_store s"),anyMap())).thenReturn(null);
+            assertEquals(false,tasks.detail(1L).get("canClaim"));
+            assertEquals(true,tasks.detail(1L).get("canDecline"));
+            assertEquals(403, assertThrows(com.ruoyi.common.exception.ServiceException.class, () -> tasks.claim(1L)).getCode());
+            verify(db,never()).update(anyString(),anyMap());
+        } finally { com.ruoyi.kangaroo.security.AppUserContext.remove(); }
+    }
+
     @Test void storeTaskRoleFallsBackToCityGrantButNeverToSpecialists() {
         KgTaskService tasks = new KgTaskService();
         ReflectionTestUtils.setField(tasks,"db",db); ReflectionTestUtils.setField(tasks,"cityGrants",cityGrants);

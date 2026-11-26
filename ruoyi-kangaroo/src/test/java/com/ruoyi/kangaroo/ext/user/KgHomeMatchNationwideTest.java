@@ -16,8 +16,10 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.kangaroo.ext.KgJdbc;
 import com.ruoyi.kangaroo.ext.community.KgActivityService;
+import com.ruoyi.kangaroo.ext.community.KgCommunityFeature;
 
 /**
  * 首页「找机会」没选城市时全国匹配（不连库：KgJdbc 与城市服务全部打桩，只看发出去的 SQL 和参数）。
@@ -35,6 +37,9 @@ class KgHomeMatchNationwideTest
     void setUp()
     {
         db = mock(KgJdbc.class);
+        for (String feature : Arrays.asList(KgCommunityFeature.RECRUITMENT_KEY, KgCommunityFeature.STAY_KEY)) {
+            when(db.one(contains("from sys_config"), eq(p("k", feature)))).thenReturn(p("configValue", "true"));
+        }
         cities = mock(KgCityService.class);
         when(cities.businessCity(anyString())).thenAnswer(inv -> ((String) inv.getArgument(0)).trim());
         home = new KgHomeService();
@@ -117,8 +122,9 @@ class KgHomeMatchNationwideTest
             assertFalse(sql.contains("city = :c"), sql);
         }
         String jobs200 = (String) find(qs, "select j.*, s.store_name")[0];
-        assertTrue(jobs200.endsWith("order by j.urgent_level desc, coalesce(j.publish_time, j.create_time) desc limit 200"), jobs200);
-        assertTrue(((String) find(qs, "from kg_stay s where ")[0]).endsWith("order by s.sort, s.stay_id limit 30"));
+        assertTrue(jobs200.contains("j.urgent_deadline > now()") && jobs200.contains("then coalesce(j.urgent_level, 0) else 0 end desc"), jobs200);
+        assertTrue(jobs200.endsWith("j.sort_no asc, coalesce(j.publish_time, j.create_time) desc, j.job_id desc limit 200"), jobs200);
+        assertTrue(((String) find(qs, "from kg_stay s ")[0]).endsWith("order by s.sort, s.stay_id limit 30"));
         String activities = (String) find(qs, "from kg_activity a where ")[0];
         assertTrue(activities.endsWith("order by start_time limit 20"), activities);
         assertTrue(activities.contains("kangaroo.community.enabled"), activities);
@@ -155,7 +161,8 @@ class KgHomeMatchNationwideTest
         Map<String, Object> res = home.match(null, body("", "丽江换工单间一个月"));
         assertEquals("丽江", res.get("city"));
         List<Object[]> qs = queries();
-        Object[] stays = find(qs, "from kg_stay s where s.city = :c and ");
+        Object[] stays = find(qs, "from kg_stay s ");
+        assertTrue(((String) stays[0]).contains("where s.city = :c and "));
         assertEquals("丽江", ((Map<String, Object>) stays[1]).get("c"));
         Object[] acts = find(qs, "from kg_activity a where ");
         assertTrue(((String) acts[0]).contains("city = :c and "));
@@ -237,7 +244,30 @@ class KgHomeMatchNationwideTest
                 assertEquals("你选择了大理，优先推荐当地的机会。", r.get("desc"));
             }
         }
-        Object[] stays = find(queries(), "from kg_stay s where s.city = :c and ");
+        Object[] stays = find(queries(), "from kg_stay s ");
+        assertTrue(((String) stays[0]).contains("where s.city = :c and "));
         assertEquals("大理", ((Map<String, Object>) stays[1]).get("c"));
+    }
+
+    @Test
+    void closedRecruitmentDoesNotSearchEvenNationwide()
+    {
+        when(db.one(contains("from sys_config"), eq(p("k", KgCommunityFeature.RECRUITMENT_KEY))))
+                .thenReturn(p("configValue", "false"));
+        ServiceException error = assertThrows(ServiceException.class, () -> home.match(null, body("", "")));
+        assertEquals(Integer.valueOf(423), error.getCode());
+        verify(db, never()).list(anyString(), anyMap());
+    }
+
+    @Test
+    void closedAccommodationStillAllowsNationwideJobs()
+    {
+        when(db.one(contains("from sys_config"), eq(p("k", KgCommunityFeature.STAY_KEY))))
+                .thenReturn(p("configValue", "false"));
+        when(db.list(startsWith("select j.*, s.store_name"), anyMap())).thenReturn(Arrays.asList(job(1L, "丽江"), job(2L, "平潭")));
+        Map<String, Object> result = home.match(null, body("", ""));
+        assertEquals(2, ((List<?>) result.get("jobs")).size());
+        assertTrue(((List<?>) result.get("stays")).isEmpty());
+        verify(db, never()).list(contains("from kg_stay s "), anyMap());
     }
 }

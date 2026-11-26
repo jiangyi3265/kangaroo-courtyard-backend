@@ -25,8 +25,11 @@ public class KgVolunteerContractService {
     @Autowired private KgDepartureNotice departureNotice;
     @Value("${kangaroo.file.sign-secret:${token.secret}}") private String secret;
     private static final String APP = "select a.*, j.job_type,j.title,j.daily_hours,j.shift_desc,j.rest_mode,j.shift_time,j.board_desc,j.board_type,j.room_type,j.content, "
-        + "s.store_name,s.address store_address,s.contact_phone store_phone from kg_application a join kg_job j on j.job_id=a.job_id "
-        + "join kg_store s on s.store_id=a.store_id where a.app_id=:a and a.del_flag='0'";
+        + "s.store_name,s.address store_address,coalesce(nullif(trim(m.contact_name),''),s.manager_name) store_contact, "
+        + "coalesce(nullif(trim(s.contact_phone),''),m.phone) store_phone from kg_application a join kg_job j on j.job_id=a.job_id "
+        + "join kg_store s on s.store_id=a.store_id left join kg_merchant_apply m on m.apply_id=("
+        + "select ma.apply_id from kg_merchant_apply ma where ma.store_id=s.store_id and ma.status='settled' and ma.del_flag='0' "
+        + "order by ma.apply_id desc limit 1) where a.app_id=:a and a.del_flag='0'";
     private Map<String,Object> app(Long id) { return db.must(APP,p("a",id),"报名不存在"); }
     private Map<String,Object> own(Long uid,Long id) {
         Map<String,Object> a=app(id);
@@ -52,7 +55,8 @@ public class KgVolunteerContractService {
         m.put("title",VolunteerAgreement.TITLE);m.put("version",VolunteerAgreement.VERSION);m.put("body",VolunteerAgreement.BODY);
         m.put("status",a.get("status"));m.put("record",publicRecord(latest(appId)));
         boolean hired=Arrays.asList("store_confirmed","contract_signed","onboarded","completed").contains(s(a.get("status")));
-        m.put("defaults",p("name",a.get("realName"),"phone",a.get("phone"),"storeName",a.get("storeName"),"storeAddress",hired?a.get("storeAddress"):"","storePhone",hired?a.get("storePhone"):""));
+        m.put("defaults",p("name",a.get("realName"),"phone",a.get("phone"),"storeName",a.get("storeName"),
+            "storeAddress",hired?a.get("storeAddress"):"","storeContact",hired?a.get("storeContact"):"","storePhone",hired?a.get("storePhone"):""));
         m.put("history",db.list("select contract_id,agreement_no,status,signed_time,merchant_signed_time from kg_volunteer_contract where app_id=:a order by revision desc",p("a",appId)));
         return m;
     }
@@ -84,8 +88,9 @@ public class KgVolunteerContractService {
     public Map<String,Object> submit(Long uid,Long appId,Map<String,Object> b,String ip) {
         AccountState.requireActive(db,uid);lock(appId);
         Map<String,Object> a=own(uid,appId),old=latest(appId);
-        if(old!=null && "pending".equals(old.get("status")) && s(old.get("contentHash")).equals(s(b.get("hash"))))return view(uid,appId);
         if(!Boolean.TRUE.equals(b.get("agree")))throw new ServiceException("请阅读完整预览并勾选同意协议",422);
+        // 正文包含修订编号，同版重试时直接返回店家最新的处理结果。
+        if(old!=null && s(old.get("contentHash")).equals(s(b.get("hash"))))return view(uid,appId);
         Map<String,Object> x=prepared(a,b);
         if(!s(x.get("hash")).equals(s(b.get("hash"))))throw new ServiceException("协议内容已更新，请重新预览并确认",409);
         departureNotice.requireAccepted(uid,appId);
@@ -125,9 +130,16 @@ public class KgVolunteerContractService {
         lock(appId);Map<String,Object> a=staffApp(c,appId),r=latest(appId);
         if(r==null || !Objects.equals(KgJdbc.asLong(r.get("contractId")),KgJdbc.asLong(b.get("contractId"))) || !s(r.get("contentHash")).equals(s(b.get("hash"))))throw new ServiceException("协议版本已变化，请刷新后核对",409);
         String action=s(b.get("action"));
-        if("confirmed".equals(r.get("status")) && "confirm".equals(action))return staffView(c,appId);
+        if(!"pending".equals(r.get("status"))) {
+            boolean sameSigner=c.uid().equals(KgJdbc.asLong(r.get("merchantUserId")));
+            boolean sameConfirm="confirmed".equals(r.get("status")) && "confirm".equals(action)
+                && Boolean.TRUE.equals(b.get("agree")) && s(b.get("name")).equals(r.get("merchantSigner"));
+            boolean sameReject="rejected".equals(r.get("status")) && "reject".equals(action)
+                && s(b.get("reason")).equals(r.get("rejectReason"));
+            if(sameSigner && (sameConfirm || sameReject))return staffView(c,appId);
+            throw new ServiceException("该版本已处理，请刷新查看结果",409);
+        }
         writable(a);
-        if(!"pending".equals(r.get("status")))throw new ServiceException("该版本已处理，请刷新",409);
         Date now=new Date();
         if("reject".equals(action)) {
             String reason=VolunteerAgreement.required(b,"reason","退回原因",500);

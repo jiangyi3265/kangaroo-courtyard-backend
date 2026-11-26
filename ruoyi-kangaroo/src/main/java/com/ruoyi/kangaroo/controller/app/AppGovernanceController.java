@@ -30,7 +30,18 @@ public class AppGovernanceController {
     @GetMapping("/context") public AjaxResult context(){return AjaxResult.success(mediation.context(uid()));}
     @GetMapping("/order") public AjaxResult order(@RequestParam String type,@RequestParam Long id){return AjaxResult.success(orders.mineOne(uid(),type,id));}
     @GetMapping("/orders") public AjaxResult orders(@RequestParam(defaultValue="user")String role,@RequestParam(defaultValue="1")int pageNum){return AjaxResult.success(orders.mine(uid(),role,pageNum));}
-    @GetMapping("/cases") public AjaxResult cases(@RequestParam(defaultValue="user")String mode,@RequestParam(defaultValue="")String status,@RequestParam(defaultValue="1")int pageNum){return AjaxResult.success(mediation.list(uid(),mode,status,pageNum,false));}
+    @GetMapping("/cases")
+    public AjaxResult cases(@RequestParam(defaultValue="user")String mode,@RequestParam(defaultValue="")String status,
+            @RequestParam(defaultValue="1")int pageNum,@RequestParam(required=false)Long cityId,
+            @RequestParam(defaultValue="0")int overdue,@RequestParam(defaultValue="")String dutyRole,
+            @RequestHeader(value="X-Message-Scope",required=false)String identity){
+        if(cityId!=null || overdue!=0 || !dutyRole.isEmpty()){
+            if(!"city".equals(mode) || (overdue!=0 && overdue!=1))
+                throw new com.ruoyi.common.exception.ServiceException("无效的本城调解筛选",422);
+            return AjaxResult.success(mediation.cityCases(uid(),cityId,dutyRole,identity,overdue==1,status,pageNum));
+        }
+        return AjaxResult.success(mediation.list(uid(),mode,status,pageNum,false));
+    }
     @PostMapping("/cases") public AjaxResult create(@RequestBody Map<String,Object>b){return AjaxResult.success(mediation.create(uid(),b));}
     @GetMapping("/cases/{id}") public AjaxResult detail(@PathVariable Long id){return AjaxResult.success(mediation.detail(uid(),id,false));}
     @PostMapping("/cases/{id}/{action}") public AjaxResult command(@PathVariable Long id,@PathVariable String action,@RequestBody Map<String,Object>b){mediation.command(uid(),id,action,b,false,"");return AjaxResult.success();}

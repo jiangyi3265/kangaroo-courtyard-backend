@@ -72,6 +72,7 @@ public class KgTaskService
      */
     String roleAt(Long uid, Long storeId)
     {
+        if (cityLeadAt(uid,storeId)) return "city_lead";
         Map<String, Object> g = db.one("select g.role_code from kg_staff_grant g join kg_store s on s.store_id = g.store_id "
                 + "where g.app_user_id = :u and g.store_id = :s and g.status = '0' and g.del_flag = '0' and s.status = '0' and s.del_flag = '0' and g.role_code not in ('online_staff','merchant_service','city_lead') limit 1",
                 p("u", uid, "s", storeId));
@@ -81,16 +82,17 @@ public class KgTaskService
         }
         // 按城市授权：这家店没有门店授权或撤销记录时，本城门店按所选角色算
         String city = cityGrants == null || uid == null || storeId == null ? null : cityGrants.roleAt(uid, storeId);
-        return city == null || NOT_STORE_TASK.contains(city) ? null : city;
+        if (city != null && !NOT_STORE_TASK.contains(city)) return city;
+        return null;
     }
 
     boolean canPublish(Long uid, Long storeId)
     {
         String r = roleAt(uid, storeId);
-        return "manager".equals(r) || "keeper".equals(r) || "staff".equals(r) || cityLeadAt(uid, storeId);
+        return "manager".equals(r) || "keeper".equals(r) || "staff".equals(r) || "city_lead".equals(r);
     }
 
-    /** 切换后城市负责人能管的门店：能发布、验收、看任务；不进执行人名单（roleAt 不认他，平时不做日常） */
+    /** 统一使用当前有效的城市负责人门店范围判断代岗资格。 */
     private boolean cityLeadAt(Long uid, Long storeId)
     {
         return cityLeads != null && cityLeads.covers(uid, storeId);
@@ -109,7 +111,7 @@ public class KgTaskService
         List<Long> out = new ArrayList<Long>();
         for (StaffGrantView g : me.getStaffGrants() == null ? new ArrayList<StaffGrantView>() : me.getStaffGrants())
         {
-            if ((roleAt(me.getUserId(), g.getStoreId()) != null || cityLeadAt(me.getUserId(), g.getStoreId())) && (storeId == null || storeId.equals(g.getStoreId())))
+            if ((roleAt(me.getUserId(), g.getStoreId()) != null) && (storeId == null || storeId.equals(g.getStoreId())))
             {
                 out.add(g.getStoreId());
                 break;
@@ -135,7 +137,7 @@ public class KgTaskService
         AppLoginUser me = AppUserContext.require();
         List<Long> stores = scopeStores(me, storeId);
         boolean publisher = !stores.isEmpty() && canPublish(me.getUserId(), stores.get(0));
-        boolean staff = !stores.isEmpty() && (roleAt(me.getUserId(), stores.get(0)) != null || cityLeadAt(me.getUserId(), stores.get(0)));
+        boolean staff = !stores.isEmpty() && (roleAt(me.getUserId(), stores.get(0)) != null);
         // 不指定周时：员工默认看下周（排班用）；在店换工从「我的 → 门店任务」进来默认看本周，近几天能认领的任务不藏在下一周之后
         LocalDate dft = staff ? LocalDate.now().with(TemporalAdjusters.next(DayOfWeek.MONDAY)) : LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
         LocalDate mon = weekStart == null || weekStart.isEmpty() ? dft : LocalDate.parse(weekStart).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
@@ -151,9 +153,9 @@ public class KgTaskService
         if (!stores.isEmpty())
         {
             for (Map<String, Object> t : db.list("select t.*, s.store_name, (select count(*) from kg_task_assignee a where a.task_id = t.task_id and a.status = 'pending') pending, "
-                    + "(select count(*) from kg_task_assignee a where a.task_id = t.task_id and a.status = 'accepted') doing, "
+                    + "(select count(*) from kg_task_assignee a where a.task_id = t.task_id and a.status in ('accepted','submitted')) doing, "
                     + "(select count(*) from kg_task_assignee a where a.task_id = t.task_id and a.status = 'done') done, "
-                    + "(select count(*) from kg_task_assignee a where a.task_id = t.task_id and a.status in ('accepted','done')) taken, "
+                    + "(select count(*) from kg_task_assignee a where a.task_id = t.task_id and a.status in ('accepted','submitted','done')) taken, "
                     + "(select a.status from kg_task_assignee a where a.task_id = t.task_id and a.app_user_id = :me limit 1) my_status "
                     + "from kg_task t join kg_store s on s.store_id = t.store_id where t.store_id in (:s) and t.task_date >= :f and t.task_date < :t "
                     + "and (t.status = 'published' or (t.status = 'draft' and :pub = 1)) order by t.task_date, t.start_time, t.task_id",
@@ -177,6 +179,7 @@ public class KgTaskService
                 boolean draft = "draft".equals(str(t.get("status")));
                 boolean ended = LocalDateTime.now().isAfter(time(LocalDate.parse(str(t.get("taskDate")).substring(0, 10)), str(t.get("endTime")), 18));
                 String my = str(t.get("myStatus"));
+                if ("submitted".equals(my)) my="accepted";
                 // 换工任务：还有名额、任务也没结束，就一直留在「待认领」（有人认领了，别人也还能认领）；
                 // 满员或已结束后，有人还在做是「进行中」，都验收完了是「已完成」。
                 // 之前只要有一个人认领就离开「待认领」，名额没招满的任务验收完也到不了「已完成」
@@ -259,7 +262,7 @@ public class KgTaskService
         Map<String, Object> t = db.must("select t.*, s.store_name from kg_task t join kg_store s on s.store_id = t.store_id where t.task_id = :id", p("id", taskId), "任务不存在");
         Long sid = KgJdbc.asLong(t.get("storeId"));
         boolean publisher = canPublish(me.getUserId(), sid);
-        boolean staff = roleAt(me.getUserId(), sid) != null || cityLeadAt(me.getUserId(), sid);
+        boolean staff = roleAt(me.getUserId(), sid) != null;
         boolean vol = "volunteer".equals(str(t.get("assignMode")));
         Map<String, Object> mine = db.one("select * from kg_task_assignee where task_id = :id and app_user_id = :u", p("id", taskId, "u", me.getUserId()));
         if (!publisher && !staff && !(vol && volunteerAt(me.getUserId(), sid)) && mine == null)
@@ -306,12 +309,12 @@ public class KgTaskService
         m.put("validText", d.getYear() + "年" + d.getMonthValue() + "月" + d.getDayOfMonth() + "日 " + fmt(start.minusMinutes(30)) + " - " + fmt(end.plusMinutes(60))
                 + "（仅限本次任务，不含系统权限）");
         m.put("quota", t.get("quota"));
-        m.put("taken", db.count("select count(*) from kg_task_assignee where task_id = :id and status in ('accepted','done')", p("id", taskId)));
+        m.put("taken", db.count("select count(*) from kg_task_assignee where task_id = :id and status in ('accepted','submitted','done')", p("id", taskId)));
         m.put("canPublish", publisher);
         m.put("mine", mine == null ? null : assignee(mine));
         boolean startedSoon = LocalDateTime.now().isAfter(start.minusHours(2));
         m.put("canClaim", "published".equals(str(t.get("status"))) && !LocalDateTime.now().isAfter(end)
-                && ((mine != null && "pending".equals(str(mine.get("status"))))
+                && ((staff && mine != null && "pending".equals(str(mine.get("status"))))
                         || (vol && (mine == null || "cancelled".equals(str(mine.get("status")))) && (staff || volunteerAt(me.getUserId(), sid)))));
         m.put("canUnclaim", mine != null && "accepted".equals(str(mine.get("status"))) && !startedSoon);
         // 被指定、还没接受的员工可以说明「无法参加」（之前只能接受或不理，发布人得不到任何消息）
@@ -358,8 +361,10 @@ public class KgTaskService
         m.put("userId", a.get("appUserId"));
         m.put("nickname", a.get("nickname"));
         m.put("source", a.get("source"));
-        m.put("status", a.get("status"));
-        m.put("statusText", "pending".equals(str(a.get("status"))) ? "待接受" : ("accepted".equals(str(a.get("status"))) ? "进行中"
+        boolean submitted="submitted".equals(a.get("status"));
+        m.put("submitted",submitted);
+        m.put("status",submitted ? "accepted" : a.get("status"));
+        m.put("statusText", submitted ? "已提交验收" : "pending".equals(str(a.get("status"))) ? "待接受" : ("accepted".equals(str(a.get("status"))) ? "进行中"
                 : ("done".equals(str(a.get("status"))) ? "已验收" : "已取消")));
         m.put("actualHours", a.get("actualHours") == null ? null : trim(a.get("actualHours")));
         m.put("rating", a.get("rating"));
@@ -387,10 +392,7 @@ public class KgTaskService
                 + "where g.store_id = :s and g.status = '0' and g.del_flag = '0' and g.role_code not in ('online_staff','merchant_service','city_lead') order by g.grant_id", p("s", c.storeId));
         // 本城按城市授权的员工也是本店员工（roleAt 同样认他们）
         List<Map<String, Object>> holders = cityGrants == null ? null : cityGrants.holders(c.storeId);
-        if (holders == null || holders.isEmpty())
-        {
-            return rows;
-        }
+        if (holders == null) holders = java.util.Collections.emptyList();
         List<Map<String, Object>> out = new ArrayList<Map<String, Object>>(rows);
         for (Map<String, Object> h : holders)
         {
@@ -401,6 +403,14 @@ public class KgTaskService
                 Map<String, Object> row = new LinkedHashMap<String, Object>(u);
                 row.put("roleCode", role);
                 out.add(row);
+            }
+        }
+        for (Long lead : support.coveredCityLeads(c.storeId)) {
+            if (out.stream().anyMatch(row -> lead.equals(KgJdbc.asLong(row.get("userId"))))) continue;
+            Map<String,Object> user = db.one("select user_id,nickname,avatar from kg_app_user where user_id=:u",p("u",lead));
+            if (user != null) {
+                user.put("roleCode","city_lead");
+                out.add(user);
             }
         }
         return out;
@@ -454,7 +464,7 @@ public class KgTaskService
             throw new ServiceException("这个时段已经结束了，请改一下任务日期或时段再发布", 422);
         }
         double hours = hoursOf(b.get("estHours"));
-        if (hours < 0.5 || hours > 12)
+        if (!Double.isFinite(hours) || hours < 0.5 || hours > 12)
         {
             throw new ServiceException("预估工时 0.5–12 小时", 422);
         }
@@ -609,6 +619,7 @@ public class KgTaskService
         String nick = me.getNickname() == null || me.getNickname().isEmpty() ? "用户" + me.getUserId() : me.getNickname();
         if (mine != null && "pending".equals(str(mine.get("status"))))
         {
+            if (roleAt(me.getUserId(), sid) == null) throw new ServiceException("已无该门店的任务办理权限", 403);
             db.update("update kg_task_assignee set status = 'accepted', update_time = now() where id = :id", p("id", mine.get("id")));
         }
         else
@@ -625,7 +636,7 @@ public class KgTaskService
             {
                 throw new ServiceException("只有近 90 天在这家店入职的换工或本店员工可以认领", 403);
             }
-            long taken = db.count("select count(*) from kg_task_assignee where task_id = :id and status in ('accepted','done')", p("id", taskId));
+            long taken = db.count("select count(*) from kg_task_assignee where task_id = :id and status in ('accepted','submitted','done')", p("id", taskId));
             if (taken >= num(t.get("quota")))
             {
                 throw new ServiceException("名额已满", 409);
@@ -709,23 +720,52 @@ public class KgTaskService
     public Map<String, Object> check(Long taskId, Map<String, Object> b)
     {
         AppLoginUser me = AppUserContext.requireStaff();
-        Map<String, Object> t = db.must("select t.*, s.store_name from kg_task t join kg_store s on s.store_id = t.store_id where t.task_id = :id", p("id", taskId), "任务不存在");
-        Long sid = KgJdbc.asLong(t.get("storeId"));
-        if (!canPublish(me.getUserId(), sid))
-        {
-            throw new ServiceException("仅本店主理人或管家可以验收", 403);
-        }
-        Long uid = KgJdbc.asLong(b.get("userId"));
-        if (uid != null && uid.equals(me.getUserId()))
-        {
-            // 自己接的任务不能自己验收：一次最多给自己记 240 积分，验收人与执行人是同一个人就没有制衡
-            throw new ServiceException("不能验收自己执行的任务，请让本店另一位主理人 / 管家验收", 403);
-        }
-        Map<String, Object> a = db.must("select * from kg_task_assignee where task_id = :id and app_user_id = :u for update", p("id", taskId, "u", uid), "执行人不存在");
-        if (!"accepted".equals(str(a.get("status"))))
-        {
-            throw new ServiceException("只有进行中的执行人可以验收", 409);
-        }
+        return check(taskId,b,me,null);
+    }
+
+    private boolean otherChecker(Long store,Long executor) {
+        java.util.Set<Long> people=new java.util.LinkedHashSet<>();
+        for(Map<String,Object> g:db.list("select g.app_user_id from kg_staff_grant g join kg_app_user u on u.user_id=g.app_user_id where g.store_id=:s and g.status='0' and g.del_flag='0' and u.status='0' and u.del_flag='0'",p("s",store)))
+            people.add(KgJdbc.asLong(g.get("appUserId")));
+        if(cityGrants!=null) for(Map<String,Object> g:cityGrants.holders(store)) people.add(KgJdbc.asLong(g.get("appUserId")));
+        if(cityLeads!=null) people.addAll(cityLeads.leadsOf(store));
+        people.remove(executor);
+        return people.stream().anyMatch(user->canPublish(user,store));
+    }
+
+    @Transactional(rollbackFor=Exception.class)
+    public Map<String,Object> submitCompleted(Long taskId) {
+        Long uid=AppUserContext.getUserId();
+        Map<String,Object> task=db.must("select * from kg_task where task_id=:id for update",p("id",taskId),"任务不存在");
+        if(!"published".equals(task.get("status")) || LocalDateTime.now().isBefore(time(LocalDate.parse(str(task.get("taskDate"))),str(task.get("startTime")),9)))
+            throw new ServiceException("任务尚未开始或已取消",409);
+        if(db.update("update kg_task_assignee set status='submitted',update_time=now() where task_id=:id and app_user_id=:u and status='accepted'",p("id",taskId,"u",uid))!=1)
+            throw new ServiceException("只有本人进行中的任务可以提交验收，请刷新",409);
+        return detail(taskId);
+    }
+
+    public List<Map<String,Object>> headquartersQueue() {
+        if(com.ruoyi.kangaroo.security.admin.AdminCityContext.limited()) return java.util.Collections.emptyList();
+        List<Map<String,Object>> rows=db.list("select a.task_id,a.app_user_id,a.nickname,t.store_id,t.title,t.accept_rule,t.est_hours,s.store_name from kg_task_assignee a join kg_task t on t.task_id=a.task_id join kg_store s on s.store_id=t.store_id where a.status='submitted' and t.status='published' order by a.update_time,a.id",p());
+        rows.removeIf(row->otherChecker(KgJdbc.asLong(row.get("storeId")),KgJdbc.asLong(row.get("appUserId"))));
+        return rows;
+    }
+
+    @Transactional(rollbackFor=Exception.class)
+    public Map<String,Object> headquartersCheck(Long taskId,Map<String,Object> body,String operator) {
+        if(com.ruoyi.kangaroo.security.admin.AdminCityContext.limited()) throw new ServiceException("仅总部可办理",403);
+        return check(taskId,body,null,operator);
+    }
+
+    private Map<String,Object> check(Long taskId,Map<String,Object> b,AppLoginUser me,String admin) {
+        Map<String,Object> t=db.must("select t.*, s.store_name from kg_task t join kg_store s on s.store_id = t.store_id where t.task_id = :id for update",p("id",taskId),"任务不存在");
+        Long sid=KgJdbc.asLong(t.get("storeId")), uid=KgJdbc.asLong(b.get("userId"));
+        if(me!=null && !canPublish(me.getUserId(),sid)) throw new ServiceException("仅本店主理人或管家可以验收",403);
+        if(me!=null && me.getUserId().equals(uid)) throw new ServiceException("不能验收自己执行的任务。请由本店其他人验收；本店无人可验收时，请更新小程序并提交完成，交总部验收",403);
+        Map<String,Object> a=db.must("select * from kg_task_assignee where task_id = :id and app_user_id = :u for update",p("id",taskId,"u",uid),"执行人不存在");
+        if(admin!=null && (!"submitted".equals(a.get("status")) || !"published".equals(t.get("status")) || otherChecker(sid,uid)))
+            throw new ServiceException("仅已提交完成且本店没有其他验收人的任务可由总部验收",409);
+        if(!Arrays.asList("accepted","submitted").contains(a.get("status"))) throw new ServiceException("只有进行中的执行人可以验收",409);
         LocalDate d = LocalDate.parse(str(t.get("taskDate")).substring(0, 10));
         if (LocalDateTime.now().isBefore(time(d, str(t.get("startTime")), 9)))
         {
@@ -734,7 +774,7 @@ public class KgTaskService
         double hours = hoursOf(b.get("hours"));
         int rating = (int) num(b.get("rating"));
         String comment = str(b.get("comment")).trim();
-        if (hours < 0.5 || hours > 24 || rating < 1 || rating > 5 || comment.length() > 200)
+        if (!Double.isFinite(hours) || hours < 0.5 || hours > 24 || rating < 1 || rating > 5 || comment.length() > 200)
         {
             throw new ServiceException("实际工时 0.5–24 小时、评分 1–5 星、评语 200 字以内", 422);
         }
@@ -766,10 +806,10 @@ public class KgTaskService
         String today = String.format("%02d-%02d", LocalDate.now().getMonthValue(), LocalDate.now().getDayOfMonth());
         boolean birthday = bd != null && today.equals(str(bd.get("birthday")));
         int points = (int) Math.round(hours * 10) * (birthday ? 2 : 1);
-        String checker = me.getNickname() == null || me.getNickname().isEmpty() ? "主理人" : me.getNickname();
+        String checker = admin!=null ? "总部："+admin : me.getNickname() == null || me.getNickname().isEmpty() ? "主理人" : me.getNickname();
         db.update("update kg_task_assignee set status = 'done', actual_hours = :h, rating = :r, comment = :c, points = :p, checked_by = :by, checked_name = :bn, "
                 + "checked_time = now(), proofs = :pf, update_time = now() where id = :id",
-                p("h", hours, "r", rating, "c", comment, "p", points, "by", me.getUserId(), "bn", StaffSupport.cut(checker, 64), "pf", String.join(",", proofs), "id", a.get("id")));
+                p("h", hours, "r", rating, "c", comment, "p", points, "by", me==null?null:me.getUserId(), "bn", StaffSupport.cut(checker, 64), "pf", String.join(",", proofs), "id", a.get("id")));
         db.update("insert ignore into kg_point_entry (app_user_id, delta, reason, biz_type, biz_id, create_time) values (:u, :d, :r, 'task_assignee', :b, now())",
                 p("u", uid, "d", points, "r", StaffSupport.cut("任务验收：" + t.get("title") + (birthday ? "（生日双倍）" : ""), 64), "b", a.get("id")));
         boolean wrote = false;
@@ -791,14 +831,14 @@ public class KgTaskService
         {
             support.notifyUser(uid, "system", "任务已验收", text, "task", taskId, "/pages/manage/tasks?taskId=" + taskId);
         }
-        return detail(taskId);
+        return admin==null ? detail(taskId) : p("points",points,"actualHours",hours);
     }
 
     @Transactional(rollbackFor = Exception.class)
     public String cancel(Long taskId, String reason)
     {
         AppLoginUser me = AppUserContext.requireStaff();
-        Map<String, Object> t = db.must("select * from kg_task where task_id = :id", p("id", taskId), "任务不存在");
+        Map<String, Object> t = db.must("select * from kg_task where task_id = :id for update", p("id", taskId), "任务不存在");
         if (!canPublish(me.getUserId(), KgJdbc.asLong(t.get("storeId"))))
         {
             throw new ServiceException("仅本店主理人或管家可以取消任务", 403);
@@ -815,7 +855,7 @@ public class KgTaskService
         boolean draft = "draft".equals(str(t.get("status")));
         db.update("update kg_task set status = 'cancelled', update_time = now() where task_id = :id", p("id", taskId));
         for (Map<String, Object> a : draft ? new ArrayList<Map<String, Object>>()
-                : db.list("select app_user_id from kg_task_assignee where task_id = :id and status in ('pending','accepted')", p("id", taskId)))
+                : db.list("select app_user_id from kg_task_assignee where task_id = :id and status in ('pending','accepted','submitted')", p("id", taskId)))
         {
             Long uid = KgJdbc.asLong(a.get("appUserId"));
             String text = "「" + t.get("title") + "」已取消" + (reason == null || reason.trim().isEmpty() ? "" : "：" + reason.trim());
@@ -828,7 +868,7 @@ public class KgTaskService
                 support.notifyUser(uid, "system", "任务已取消", text, "task", taskId, "/pages/manage/tasks");
             }
         }
-        db.update("update kg_task_assignee set status = 'cancelled', update_time = now() where task_id = :id and status in ('pending','accepted')", p("id", taskId));
+        db.update("update kg_task_assignee set status = 'cancelled', update_time = now() where task_id = :id and status in ('pending','accepted','submitted')", p("id", taskId));
         return draft ? "草稿已删除" : "任务已取消";
     }
 

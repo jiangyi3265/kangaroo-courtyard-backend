@@ -40,6 +40,7 @@ class MerchantInsuranceHttpTest {
     private final KgJdbc db = mock(KgJdbc.class);
     private final AppTokenService tokens = mock(AppTokenService.class);
     private final AppLoginUser user = new AppLoginUser();
+    private final KgInsuranceService insurance = new KgInsuranceService();
     private MockMvc mvc;
     private Map<String,Object> application;
 
@@ -53,7 +54,6 @@ class MerchantInsuranceHttpTest {
         doNothing().when(support).notifyUser(anyLong(), anyString(), anyString(), anyString(), anyString(), anyLong(), anyString());
         doReturn(1).when(support).notifyStore(anyLong(), anyString(), anyString(), anyString(), anyString(), anyLong(), anyString());
         doNothing().when(support).op(any(), anyString(), anyString(), anyString(), nullable(String.class), anyBoolean(), nullable(String.class));
-        KgInsuranceService insurance = new KgInsuranceService();
         ReflectionTestUtils.setField(insurance, "db", db);
         ReflectionTestUtils.setField(insurance, "support", support);
         AppStaffOpsController controller = new AppStaffOpsController();
@@ -89,6 +89,43 @@ class MerchantInsuranceHttpTest {
         return "{\"appId\":90,\"planId\":1,\"startDate\":\"" + StaffSupport.fmt(new Date(), "yyyy-MM-dd") + "\"}";
     }
 
+    @Test void merchantAndKeeperSeeOnlyTheSelectedStoreOnTheLegacyPolicyPage() throws Exception {
+        StaffGrantView merchant = user.getStaffGrants().get(0);
+        grant(MANAGEMENT_STORE, "keeper");
+        StaffGrantView keeper = user.getStaffGrants().get(0);
+        user.setStaffGrants(Arrays.asList(merchant, keeper));
+        String path = "/app/staff/insurance/policies";
+        mvc.perform(get(path).header("X-Message-Scope", "store:20:merchant"))
+                .andExpect(jsonPath("$.code").value(200));
+        verify(db).list(contains("x.store_id in (:ids)"), argThat(params -> Arrays.asList(ACTUAL_STORE).equals(params.get("ids"))));
+        mvc.perform(get(path).header("X-Message-Scope", "store:20:merchant").param("storeId", "10"))
+                .andExpect(jsonPath("$.code").value(403));
+        when(db.one(contains("select store_id from kg_insurance_apply"), anyMap())).thenReturn(p("storeId", MANAGEMENT_STORE));
+        mvc.perform(get("/app/staff/insurance/901/notices").header("X-Message-Scope", "store:20:merchant"))
+                .andExpect(jsonPath("$.code").value(403));
+        mvc.perform(get(path)).andExpect(jsonPath("$.code").value(403));
+        mvc.perform(get(path).header("X-Message-Scope", "store:10:merchant"))
+                .andExpect(jsonPath("$.code").value(403));
+        mvc.perform(get(path).header("X-Message-Scope", "store:10:keeper").param("storeId", "10"))
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(2, user.getStaffGrants().size());
+    }
+
+    @Test void cityManagerCanViewItsCoveredStoreAlongsideAnIndependentMerchantIdentity() throws Exception {
+        StaffGrantView merchant = user.getStaffGrants().get(0);
+        grant(MANAGEMENT_STORE, "manager");
+        StaffGrantView managed = user.getStaffGrants().get(0);
+        managed.setCityId(7L);
+        StaffGrantView city = new StaffGrantView();
+        city.setCityId(7L); city.setRoleCode("manager"); city.setActive(true);
+        user.setStaffGrants(Arrays.asList(merchant, city, managed));
+        String path = "/app/staff/insurance/policies";
+        mvc.perform(get(path).header("X-Message-Scope", "city:7:manager").param("storeId", "10"))
+                .andExpect(jsonPath("$.code").value(200));
+        mvc.perform(get(path).header("X-Message-Scope", "city:7:manager").param("storeId", "20"))
+                .andExpect(jsonPath("$.code").value(403));
+    }
+
     @AfterEach void cleanup() { AppUserContext.remove(); RolePhase.set(RolePhase.LEGACY); }
 
     @Test void actualStoreMerchantCanLoadCandidatePlansAndActualScope() throws Exception {
@@ -99,21 +136,44 @@ class MerchantInsuranceHttpTest {
         assertNull(AppUserContext.get(), "HTTP completion must clear the scoped identity");
     }
 
-    @Test void merchantCanSubmitSingleApplicationThroughRealHttpAuth() throws Exception {
+    @Test void legacyReadUsesAuthorizedHistoricPolicyAfterRecruitmentStoreChanges() throws Exception {
+        grant(MANAGEMENT_STORE,"manager");
+        when(db.one(contains("x.store_id in (:stores)"),argThat(params ->
+                ((java.util.Set<?>)params.get("stores")).equals(java.util.Collections.singleton(MANAGEMENT_STORE)))))
+                .thenReturn(p("applyId",802L,"appId",90L,"storeId",MANAGEMENT_STORE,"insuredName","原保单义工","status","refunding"));
+        mvc.perform(get("/app/staff/insurance/app/90")).andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.storeId").value(MANAGEMENT_STORE)).andExpect(jsonPath("$.data.apply.applyId").value(802))
+                .andExpect(jsonPath("$.data.candidate.insurable").value(false)).andExpect(jsonPath("$.data.plans.length()").value(0));
+        grant(OTHER_STORE,"manager");
+        mvc.perform(get("/app/staff/insurance/app/90")).andExpect(jsonPath("$.code").value(403))
+                .andExpect(jsonPath("$.msg").value(org.hamcrest.Matchers.containsString("协助招募不含保险权限")));
+    }
+
+    private Map<String,Object> createPaymentDraft() {
+        StaffSupport.Ctx ctx = new StaffSupport.Ctx();
+        ctx.me = user;
+        ctx.storeId = user.getStaffGrants().get(0).getStoreId();
+        ctx.role = user.getStaffGrants().get(0).getRoleCode();
+        return insurance.createForPayment(ctx,90L,1L,StaffSupport.fmt(new Date(),"yyyy-MM-dd"));
+    }
+
+    @Test void legacyApplicationDirectsMerchantToPaymentBeforeCreatingADraft() throws Exception {
         mvc.perform(post("/app/staff/insurance/apply").contentType(MediaType.APPLICATION_JSON).content(body()))
-                .andExpect(jsonPath("$.code").value(200)).andExpect(jsonPath("$.data.applyId").value(901));
+                .andExpect(jsonPath("$.code").value(409))
+                .andExpect(jsonPath("$.msg").value(org.hamcrest.Matchers.containsString("保险缴费")));
+        verify(db, never()).insert(anyString(), anyMap());
+        assertEquals(901L,createPaymentDraft().get("applyId"));
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String,Object>> saved = ArgumentCaptor.forClass(Map.class);
         verify(db).insert(eq("kg_insurance_apply"), saved.capture());
         assertEquals(ACTUAL_STORE, saved.getValue().get("store_id"));
-        assertEquals("pending", saved.getValue().get("status"));
+        assertEquals("pending_payment", saved.getValue().get("status"));
         assertEquals(700L, saved.getValue().get("applied_by"));
         assertFalse(saved.getValue().containsKey("policy_no"));
     }
 
-    @Test void normalNonDelegatedMerchantApplicationAlsoWorks() throws Exception {
+    @Test void paymentDraftUsesTheNonDelegatedStore() {
         application.put("storeId", MANAGEMENT_STORE); grant(MANAGEMENT_STORE, "merchant");
-        mvc.perform(post("/app/staff/insurance/apply").contentType(MediaType.APPLICATION_JSON).content(body()))
-                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(901L,createPaymentDraft().get("applyId"));
         verify(db).insert(eq("kg_insurance_apply"), argThat(m -> Long.valueOf(MANAGEMENT_STORE).equals(m.get("store_id"))));
     }
 
@@ -143,13 +203,11 @@ class MerchantInsuranceHttpTest {
         verifyNoInteractions(db);
     }
 
-    @Test void selfInsuranceAndOnlineTaskRemainForbidden() throws Exception {
+    @Test void selfInsuranceAndOnlineTaskRemainForbidden() {
         application.put("appUserId", user.getUserId());
-        mvc.perform(post("/app/staff/insurance/apply").contentType(MediaType.APPLICATION_JSON).content(body()))
-                .andExpect(jsonPath("$.code").value(403));
+        assertEquals(403,assertThrows(com.ruoyi.common.exception.ServiceException.class,this::createPaymentDraft).getCode());
         application.put("appUserId", 800L); application.put("jobType", "online");
-        mvc.perform(post("/app/staff/insurance/apply").contentType(MediaType.APPLICATION_JSON).content(body()))
-                .andExpect(jsonPath("$.code").value(409));
+        assertEquals(409,assertThrows(com.ruoyi.common.exception.ServiceException.class,this::createPaymentDraft).getCode());
         verify(db, never()).insert(anyString(), anyMap());
     }
 

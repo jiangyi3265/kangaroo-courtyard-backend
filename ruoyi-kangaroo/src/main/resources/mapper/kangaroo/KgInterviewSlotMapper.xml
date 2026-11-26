@@ -18,13 +18,14 @@
         <result property="meetingInfo" column="meeting_info" />
         <result property="remark"      column="remark"        />
         <result property="storeName"   column="store_name"    />
+        <result property="capacity"    column="capacity"      />
     </resultMap>
 
     <!-- 门店名一起带出：后台列表和小程序时段选择都要显示门店，省掉一次额外查询 -->
     <sql id="selectKgInterviewSlotVo">
         select s.slot_id, s.store_id, s.job_id, s.start_time, s.end_time, s.status, s.booked_app_id,
                s.del_flag, s.create_by, s.create_time, s.update_by, s.update_time, s.remark, s.meeting_info,
-               t.store_name
+               t.store_name,s.capacity
         from kg_interview_slot s
         left join kg_store t on t.store_id = s.store_id and t.del_flag = '0'
     </sql>
@@ -58,6 +59,10 @@
         <include refid="selectKgInterviewSlotVo"/>
         <where>
             s.status = 'open' and s.del_flag = '0' and s.start_time &gt; now()
+            and s.offer_only=0 and not exists(select 1 from kg_interview_slot earlier
+                where earlier.store_id=s.store_id and earlier.start_time=s.start_time and earlier.end_time=s.end_time
+                and earlier.job_id &lt;=> s.job_id and earlier.offer_only=0 and earlier.status='open' and earlier.del_flag='0'
+                and earlier.seat_no&lt;s.seat_no)
             <if test="storeId != null"> and s.store_id = #{storeId}</if>
             <!-- job_id 为空表示门店通用时段，任何岗位都能约 -->
             and (s.job_id is null or s.job_id = #{jobId})
@@ -225,12 +230,12 @@
       并发的改期已经把它换成新时段时是过期的，按它释放会放了个寂寞，新时段被已终止 / 已撤回的报名永久占住。
     -->
     <update id="releaseSlotsByApp">
-        update kg_interview_slot set status = 'open', booked_app_id = null, update_time = sysdate()
+        update kg_interview_slot set status = if(seat_closed=1,'closed','open'), del_flag = if(offer_only=1,'2',del_flag), booked_app_id = null, update_time = sysdate()
         where booked_app_id = #{appId} and del_flag = '0'
     </update>
 
     <update id="releaseSlot">
-        update kg_interview_slot set status = 'open', booked_app_id = null, update_time = sysdate()
+        update kg_interview_slot set status = if(seat_closed=1,'closed','open'), del_flag = if(offer_only=1,'2',del_flag), booked_app_id = null, update_time = sysdate()
         where slot_id = #{slotId} and del_flag = '0' and booked_app_id = #{appId}
     </update>
 
@@ -246,7 +251,7 @@
     -->
     <update id="forceReleaseSlot">
         update kg_interview_slot
-        set status = 'open', booked_app_id = null,
+        set status = if(seat_closed=1,'closed','open'), del_flag = if(offer_only=1,'2',del_flag), booked_app_id = null,
             update_by = #{operator}, update_time = sysdate()
         where slot_id = #{slotId} and del_flag = '0'
     </update>

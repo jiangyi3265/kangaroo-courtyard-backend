@@ -27,6 +27,7 @@ class KgChatActiveLifecycleTest {
     static final String ACCOUNT="select status, del_flag from kg_app_user";
     static final String APPLICATION="select a.app_id, a.app_user_id, a.store_id";
     @BeforeEach void setup() {
+        when(db.one(startsWith("select config_value from sys_config"),eq(p("k",KgCommunityFeature.PRIVATE_KEY)))).thenReturn(p("configValue","true"));
         ReflectionTestUtils.setField(service,"db",db);ReflectionTestUtils.setField(service,"guard",guard);ReflectionTestUtils.setField(service,"grants",grants);
         KgChatReception reception=mock(KgChatReception.class);ReflectionTestUtils.setField(service,"reception",reception);
         when(reception.staff(anyLong(),anyBoolean())).thenAnswer(i->grants.listActiveStaffUserIds(i.getArgument(0)));
@@ -79,7 +80,9 @@ class KgChatActiveLifecycleTest {
         doThrow(new ServiceException("拉黑",403)).when(guard).requireNotBlocked(7L,9L);assertEquals(403,assertThrows(ServiceException.class,()->service.openPrivate(7L,9L,"profile",null)).getCode());noWrites();
     }
     @Test void privateSelfStillRejectedBeforeLocks() {
-        assertEquals(422,assertThrows(ServiceException.class,()->service.openPrivate(7L,7L,"profile",null)).getCode());verifyNoInteractions(db);noWrites();
+        assertEquals(422,assertThrows(ServiceException.class,()->service.openPrivate(7L,7L,"profile",null)).getCode());
+        verify(db).one(startsWith("select config_value from sys_config"),eq(p("k",KgCommunityFeature.PRIVATE_KEY)));
+        verifyNoMoreInteractions(db);
     }
     @Test void storeReopenRejectsDeletedApplicantWithoutRecreatingSeat() {
         inactive(7);assertEquals(409,assertThrows(ServiceException.class,()->service.openStore(2L,22L)).getCode());noWrites();verifyNoInteractions(grants);

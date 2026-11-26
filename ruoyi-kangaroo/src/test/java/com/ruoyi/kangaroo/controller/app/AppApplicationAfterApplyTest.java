@@ -56,7 +56,7 @@ class AppApplicationAfterApplyTest
         app.setArrivalDate(new SimpleDateFormat("yyyy-MM-dd").parse("2026-11-07"));
         app.setStayDays(30);
         when(apps.requireOwnedByUser(300L, 7L)).thenReturn(app);
-        when(reception.offlineLead(22L, 7L, 55L)).thenAnswer(i -> new LinkedHashMap<String, Object>(p("kind", "manager", "roleLabel", "换工主理人", "name", "小林", "avatar", "/lin.jpg")));
+        when(reception.offlineLead(22L, 7L, 55L)).thenAnswer(i -> new LinkedHashMap<String, Object>(p("kind", "manager", "designated", true, "roleLabel", "换工主理人", "name", "小林", "avatar", "/lin.jpg")));
     }
 
     @AfterEach
@@ -122,12 +122,27 @@ class AppApplicationAfterApplyTest
     }
 
     @Test
+    void sharedMerchantChatShowsTheApplicationStoreInsteadOfOneEmployeesNickname()
+    {
+        job("jobType","fulltime");
+        when(reception.offlineLead(22L, 7L, 55L)).thenReturn(p("kind","manager","name","黑子","avatar","/private.jpg"));
+        when(db.one(contains("contact_phone from kg_store"), eq(p("s",22L))))
+                .thenReturn(p("storeName","报名门店","cover","/shop.jpg","contactPhone","059188881234"));
+        Map<?,?> safety = (Map<?,?>)data().get("safety");
+        assertEquals("报名门店",safety.get("name"));
+        assertEquals("/shop.jpg",safety.get("avatar"));
+        assertEquals("store",safety.get("kind"));
+        assertEquals(300L,safety.get("appId"));
+        assertEquals("059188881234",safety.get("contactPhone"));
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void activeApplicantGetsConfiguredStorePhoneOnlyInSafety()
     {
         job();
         app.setStatus("review_passed");
-        when(db.one(contains("select contact_phone from kg_store"), anyMap())).thenReturn(p("contactPhone", "(0591) 8888-1234"));
+        when(db.one(contains("contact_phone from kg_store"), anyMap())).thenReturn(p("contactPhone", "(0591) 8888-1234"));
         Map<String, Object> d = data();
         assertEquals("059188881234", ((Map<String, Object>) d.get("safety")).get("contactPhone"));
         assertFalse(String.valueOf(d.get("trip")).contains("059188881234"));
@@ -142,12 +157,12 @@ class AppApplicationAfterApplyTest
         job();
         for (String phone : new String[] { "", "138****5678", "请联系微信", "123;4567", "1234", "+" })
         {
-            when(db.one(contains("select contact_phone from kg_store"), anyMap())).thenReturn(p("contactPhone", phone));
+            when(db.one(contains("contact_phone from kg_store"), anyMap())).thenReturn(p("contactPhone", phone));
             assertEquals("", ((Map<String, Object>) data().get("safety")).get("contactPhone"), phone);
         }
-        when(db.one(contains("select contact_phone from kg_store"), anyMap())).thenReturn(null);
+        when(db.one(contains("contact_phone from kg_store"), anyMap())).thenReturn(null);
         assertEquals("", ((Map<String, Object>) data().get("safety")).get("contactPhone"));
-        when(db.one(contains("select contact_phone from kg_store"), anyMap())).thenReturn(p("contactPhone", "+86 139-0000-0000"));
+        when(db.one(contains("contact_phone from kg_store"), anyMap())).thenReturn(p("contactPhone", "+86 139-0000-0000"));
         assertEquals("+8613900000000", ((Map<String, Object>) data().get("safety")).get("contactPhone"));
     }
 

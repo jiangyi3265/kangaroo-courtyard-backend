@@ -24,5 +24,8 @@ public class CityCoordinatorSchema implements KgSchemaContributor
                 + "(column_name = 'coordinator_avatar' and character_maximum_length >= 500) or "
                 + "(column_name = 'coordinator_intro' and character_maximum_length >= 240))", KgJdbc.p()) != 3)
             throw new IllegalStateException("城市负责人字段缺失，请执行 " + migration());
+        if (enabled && db.count("select count(*) from information_schema.columns where table_schema=database() and table_name='kg_city'"
+                + " and column_name='coordinator_user_id' and data_type='bigint' and is_nullable='YES'", KgJdbc.p()) != 1)
+            throw new IllegalStateException("换工联系人账号字段缺失，请执行 sql/kangaroo/V121__volunteer_city_contact.sql");
     }
 }

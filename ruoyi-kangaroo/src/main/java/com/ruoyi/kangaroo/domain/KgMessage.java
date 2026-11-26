@@ -55,6 +55,10 @@ public class KgMessage extends BaseEntity
     /** 已读标志（0未读 1已读） */
     @Excel(name = "已读", readConverterExp = "0=未读,1=已读")
     private String readFlag;
+    private Integer unreadCount;
+
+    public Integer getUnreadCount() { return unreadCount; }
+    public void setUnreadCount(Integer unreadCount) { this.unreadCount = unreadCount; }
 
     /** 阅读时间 */
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
@@ -170,6 +174,11 @@ public class KgMessage extends BaseEntity
 
     public String getRoute()
     {
+        if ("application".equals(bizType) && ("义工申请提前离职".equals(title) || "商家申请协商提前结束".equals(title)
+                || "本段工作已结束".equals(title) || "提前结束申请未获同意".equals(title))
+                && route != null && (route.startsWith("/pages/jobs/interview?") || route.startsWith("/pages/staff/applications?"))
+                && !route.contains("&focus="))
+            return route + "&focus=workEnd";
         return route;
     }
 

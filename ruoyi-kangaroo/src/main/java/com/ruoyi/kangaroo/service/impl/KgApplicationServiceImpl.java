@@ -1,10 +1,16 @@
 package com.ruoyi.kangaroo.service.impl;
 
+import static com.ruoyi.kangaroo.ext.KgJdbc.p;
+import java.util.Map;
+import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.staff.KgStaffSlotService;
+import com.ruoyi.kangaroo.enums.StaffRole;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
+import java.util.Set;
 
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +33,7 @@ import com.ruoyi.kangaroo.dto.ApplicationSubmitDTO;
 import com.ruoyi.kangaroo.dto.OperatorDTO;
 import com.ruoyi.kangaroo.enums.ApplicationStatus;
 import com.ruoyi.kangaroo.enums.JobStatus;
+import com.ruoyi.kangaroo.security.admin.AdminCityContext;
 import com.ruoyi.kangaroo.enums.MessageCategory;
 import com.ruoyi.kangaroo.enums.OperatorType;
 import com.ruoyi.kangaroo.ext.staff.StaffPerms;
@@ -206,6 +213,21 @@ public class KgApplicationServiceImpl implements IKgApplicationService
         }
     }
 
+    @Override
+    public Long volunteerPublisher(KgApplication app)
+    {
+        if (app == null || app.getJobId() == null || kgJdbcForQuota == null) return null;
+        java.util.Map<String,Object> publisher = kgJdbcForQuota.one("select g.app_user_id from kg_job j"
+                + " join kg_staff_grant g on g.store_id=j.store_id and g.role_code='merchant' and g.status='0' and g.del_flag='0'"
+                + " join kg_app_user u on u.user_id=g.app_user_id and u.status='0' and u.del_flag='0'"
+                + " join kg_store s on s.store_id=j.store_id and s.status='0' and s.del_flag='0'"
+                + " left join kg_merchant_request r on r.job_id=j.job_id and r.del_flag='0'"
+                + " where j.job_id=:j and j.store_id=:s and j.job_type='volunteer'"
+                + " and (g.app_user_id=r.merchant_user_id or (r.merchant_user_id is null and j.create_by=concat('staff:',g.app_user_id)))"
+                + " order by g.grant_id limit 1", com.ruoyi.kangaroo.ext.KgJdbc.p("j",app.getJobId(),"s",app.getStoreId()));
+        return publisher == null ? null : com.ruoyi.kangaroo.ext.KgJdbc.asLong(publisher.get("appUserId"));
+    }
+
     /** 招聘写操作必须按报名所属门店的实时授权判权，不能借用另一门店上的主理人身份。 */
     private void requireHiringAction(KgApplication app, OperatorDTO operator, String permission)
     {
@@ -220,7 +242,9 @@ public class KgApplicationServiceImpl implements IKgApplicationService
             for (StaffGrantView grant : grants)
             {
                 if (app.getStoreId().equals(grant.getStoreId()) && Boolean.TRUE.equals(grant.getActive())
-                        && StaffPerms.allows(grant.getRoleCode(), StaffPerms.AUDIT.equals(permission) && isOnlineJob(app.getJobId()) ? "online" : "jobs", permission))
+                        && (StaffPerms.allows(grant.getRoleCode(), StaffPerms.AUDIT.equals(permission) && isOnlineJob(app.getJobId()) ? "online" : "jobs", permission)
+                            || (StaffPerms.AUDIT.equals(permission) && "merchant".equals(grant.getRoleCode())
+                                && operator.getId().equals(String.valueOf(volunteerPublisher(app))))))
                 {
                     return;
                 }
@@ -316,12 +340,14 @@ public class KgApplicationServiceImpl implements IKgApplicationService
         {
             // 同岗位报名排队检查剩余名额，直到本次报名提交才放锁。
             // READ_COMMITTED 保证等待锁后读取最新已提交的报名数。
+            kgApplicationMapper.lockApplicant(appUserId);
             kgJobMapper.lockRecruitment(dto.getJobId());
             KgJob job = kgJobMapper.selectKgJobByJobId(dto.getJobId());
             if (job == null || "2".equals(job.getDelFlag()))
             {
                 throw new ServiceException("岗位不存在或已下架");
             }
+            if (exclusiveJob(job.getJobType())) requireFreePosition(appUserId, 0L);
             // 同一用户对同一岗位只能有一条进行中的报名。先判重复、再判状态和名额：
             // 之前名额判在前，已报过名的人再点报名被告知「名额已满」（自己那条正占着名额），小程序也就没法引导去看已有报名
             if (kgApplicationMapper.countActiveByUserAndJob(appUserId, dto.getJobId()) > 0)
@@ -461,11 +487,155 @@ public class KgApplicationServiceImpl implements IKgApplicationService
         return rows;
     }
 
+    private KgApplication offerApplication(Long id, OperatorDTO actor)
+    {
+        KgApplication app = OperatorType.USER.equals(actor.getType())
+                ? requireOwnedByUser(id, parseLong(actor.getId())) : requireOwnedByStore(id, actor);
+        if (!"volunteer".equals(app.getJobType())) throw new ServiceException("仅换工报名可提交候选时段", 422);
+        if (!ApplicationStatus.REVIEW_PASSED.equals(app.getStatus())) throw new ServiceException("当前报名已不在待约面试阶段", 409);
+        return app;
+    }
+
+    private String offerRole(KgApplication app, OperatorDTO actor)
+    {
+        if (OperatorType.USER.equals(actor.getType())) return "candidate";
+        assertNotSelfDealing(app, actor, "安排面试");
+        String role = staffSupport.ctxForStore(app.getStoreId()).role;
+        if (com.ruoyi.kangaroo.ext.staff.RolePhase.interviewOfferStaff(role)) return role;
+        throw new ServiceException("没有安排该报名面试的权限", 403);
+    }
+
+    @Override
+    public List<Map<String,Object>> interviewOffers(Long appId, OperatorDTO actor)
+    {
+        offerRole(offerApplication(appId, actor), actor);
+        return kgJdbcForQuota.list("select offer_id slot_id, date_format(start_time,'%Y-%m-%d %H:%i') start_time, "
+                + "date_format(end_time,if(date(end_time)=date(start_time),'%H:%i','%Y-%m-%d %H:%i')) end_time, "
+                + "meeting_info, capacity, author_role, cast(author_id=:u and author_role=:role as unsigned) can_remove "
+                + "from kg_interview_offer where app_id=:a and start_time>now() order by start_time,offer_id",
+                p("a",appId,"u",actor.getId(),"role",OperatorType.USER.equals(actor.getType()) ? "candidate" : "manager"));
+    }
+
+    private void lockInterviewStage(KgApplication app, String requiredStatus)
+    {
+        // 岗位换店可能只改门店、不改报名状态。加锁后同时核对刚才判权的门店和阶段。
+        Map<String,Object> current = kgJdbcForQuota.one("select store_id,status from kg_application "
+                + "where app_id=:a and del_flag='0' for update",p("a",app.getAppId()));
+        if (current == null || !app.getStoreId().equals(KgJdbc.asLong(current.get("storeId")))
+                || !requiredStatus.equals(current.get("status")))
+            throw new ServiceException("报名门店或面试安排已经变化，请刷新报名", HttpStatus.CONFLICT);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void offerInterview(Long appId, OperatorDTO actor, Map<String,Object> body)
+    {
+        KgApplication app = offerApplication(appId,actor);
+        String role = offerRole(app,actor);
+        if (StaffRole.MERCHANT.equals(role)) throw new ServiceException("请从候选时段中选择面试时间",403);
+        Date start = KgStaffSlotService.time(body.get("startTime")), end = KgStaffSlotService.time(body.get("endTime"));
+        if (!start.after(new Date()) || !end.after(start) || end.getTime()-start.getTime()>4*3600000L)
+            throw new ServiceException("请选择未来的时间，单场面试最长 4 小时",422);
+        String meeting = body.get("meetingInfo")==null ? "" : String.valueOf(body.get("meetingInfo")).trim();
+        if (meeting.length()>500) throw new ServiceException("腾讯会议邀请不能超过 500 字",422);
+        lockInterviewStage(app, ApplicationStatus.REVIEW_PASSED);
+        try {
+            kgJdbcForQuota.insert("kg_interview_offer",p("app_id",appId,"start_time",start,"end_time",end,"meeting_info",meeting,"capacity",KgStaffSlotService.capacity(body.get("capacity")),
+                    "author_id",actor.getId(),"author_role","candidate".equals(role) ? role : "manager"));
+        } catch (DuplicateKeyException ex) { throw new ServiceException("这段时间已经提交过了，请选择其他时间",409); }
+        notifyStaff(app.getStoreId(), MessageCategory.INTERVIEW, "有新的候选面试时段", "请在原报名中查看，并由商家确认面试时间。",appId,"/pages/staff/applications?appId="+appId + (com.ruoyi.kangaroo.ext.staff.RolePhase.isNew() ? "&storeId="+app.getStoreId() : ""));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void removeInterviewOffer(Long appId, Long offerId, OperatorDTO actor)
+    {
+        KgApplication app = offerApplication(appId,actor);
+        String role = offerRole(app,actor);
+        if (StaffRole.MERCHANT.equals(role)) throw new ServiceException("仅可撤回本人提交的时段",403);
+        lockInterviewStage(app, ApplicationStatus.REVIEW_PASSED);
+        if (kgJdbcForQuota.update("delete from kg_interview_offer where app_id=:a and offer_id=:id and author_id=:u and author_role=:role",
+                p("a",appId,"id",offerId,"u",actor.getId(),"role","candidate".equals(role) ? role : "manager"))!=1)
+            throw new ServiceException("该候选时段已变更或无权撤回",409);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public KgInterview chooseInterviewOffer(Long appId, Long offerId, OperatorDTO actor)
+    {
+        return chooseInterviewOffer(appId,offerId,actor,null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public KgInterview chooseInterviewOffer(Long appId, Long offerId, OperatorDTO actor, Integer requestedCapacity)
+    {
+        KgApplication app = offerApplication(appId,actor);
+        if (!StaffRole.MERCHANT.equals(offerRole(app,actor))) throw new ServiceException("请由报名门店的商家确认时间",403);
+        lockInterviewStage(app, ApplicationStatus.REVIEW_PASSED);
+        Map<String,Object> offer = kgJdbcForQuota.must("select start_time,end_time,meeting_info,capacity from kg_interview_offer "
+                + "where app_id=:a and offer_id=:id and start_time>now() for update",p("a",appId,"id",offerId),"时段已撤回或过期");
+        Map<String,Object> params = p("s",app.getStoreId(),"j",app.getJobId(),"b",offer.get("startTime"),"e",offer.get("endTime"));
+        kgJdbcForQuota.must("select store_id from kg_store where store_id=:s for update",params,"门店不存在");
+        List<Map<String,Object>> overlaps = kgJdbcForQuota.list("select slot_id,seat_no,capacity,status,offer_only,meeting_info, "
+                + "cast(start_time=:b and end_time=:e and (job_id is null or job_id=:j) as unsigned) exact_range "
+                + "from kg_interview_slot where store_id=:s and del_flag='0' and start_time<:e and end_time>:b order by seat_no for update",params);
+        int capacity = KgStaffSlotService.capacity(offer.get("capacity"));
+        if (requestedCapacity != null) {
+            if (KgStaffSlotService.capacity(requestedCapacity) > capacity) throw new ServiceException("人数超过该候选时段的上限",422);
+            capacity = requestedCapacity;
+        }
+        Set<Long> usedSeats = new java.util.HashSet<>();
+        Long slotId = null;
+        boolean publicSlot = false;
+        String meeting = KgJdbc.asStr(offer.get("meetingInfo"));
+        String sessionMeeting = null;
+        for (Map<String,Object> row : overlaps) {
+            if (!Long.valueOf(1).equals(KgJdbc.asLong(row.get("exactRange"))) || "closed".equals(row.get("status")))
+                throw new ServiceException("这段时间与门店已有安排冲突，请选择其他时间",409);
+            int existingCapacity = KgStaffSlotService.capacity(row.get("capacity"));
+            if (capacity < existingCapacity)
+                throw new ServiceException("这个时段已按最多 " + existingCapacity + " 人安排，请核对人数或另选时间",409);
+            capacity = existingCapacity;
+            publicSlot |= Long.valueOf(0).equals(KgJdbc.asLong(row.get("offerOnly")));
+            if ("booked".equals(row.get("status"))) usedSeats.add(KgJdbc.asLong(row.get("seatNo")));
+            else if (slotId == null && "open".equals(row.get("status"))) slotId = KgJdbc.asLong(row.get("slotId"));
+            // 多人场次采用首场确定的同一个会议邀请。
+            String existingMeeting = KgJdbc.asStr(row.get("meetingInfo"));
+            if (existingCapacity > 1 && StringUtils.isNotBlank(existingMeeting)) sessionMeeting = existingMeeting;
+        }
+        if (usedSeats.size() >= capacity) throw new ServiceException("该时段预约人数已满，请选择其他时间",409);
+        if (sessionMeeting != null) meeting = sessionMeeting;
+        else if (!overlaps.isEmpty() && capacity>1 && StringUtils.isNotBlank(meeting))
+            KgStaffSlotService.updateSessionMeeting(kgJdbcForQuota,overlaps.get(0).get("slotId"),meeting,"staff:"+actor.getId());
+        if (slotId == null) {
+            if (publicSlot) throw new ServiceException("该时段预约人数已满，请选择其他时间",409);
+            int seat = 1;
+            while (usedSeats.contains((long)seat)) seat++;
+            slotId = kgJdbcForQuota.insert("kg_interview_slot",p("store_id",app.getStoreId(),"job_id",app.getJobId(),
+                    "start_time",offer.get("startTime"),"end_time",offer.get("endTime"),"status","open","offer_only",1,
+                    "meeting_info",meeting,"capacity",capacity,"seat_no",seat,"create_by","staff:"+actor.getId(),"create_time",new Date()));
+        }
+        return reserveInterview(app, slotId, actor, meeting, true);
+    }
+
     @Override
     @Transactional(rollbackFor = Exception.class)
     public KgInterview bookInterview(Long appId, Long slotId, OperatorDTO operator)
     {
         KgApplication app = requireOwnedByUser(appId, parseLong(operator.getId()));
+        lockInterviewStage(app, ApplicationStatus.REVIEW_PASSED);
+        if ("volunteer".equals(app.getJobType()))
+        {
+            if (!kgJdbcForQuota.list("select offer_id from kg_interview_offer where app_id=:a and start_time>now() limit 1 for update",p("a",appId)).isEmpty())
+                throw new ServiceException("已有候选时段，请等商家确认面试时间",409);
+        }
+        return reserveInterview(app, slotId, operator, null, false);
+    }
+
+    private KgInterview reserveInterview(KgApplication app, Long slotId, OperatorDTO operator, String meeting, boolean fromOffer)
+    {
+        Long appId = app.getAppId();
         if (isOnlineJob(app.getJobId()))
         {
             // 线上任务没有视频面试这一步：之前审核通过后系统还会提示「请选择面试时间」，接单人真能占用门店的面试时段
@@ -494,7 +664,7 @@ public class KgApplicationServiceImpl implements IKgApplicationService
             throw new ServiceException("该面试时段已过期");
         }
 
-        // 先抢时段（CAS），抢不到说明已被别人占用，直接拒绝，避免两个人约到同一时段
+        slotId = KgStaffSlotService.availableSeat(kgJdbcForQuota,slotId,app.getStoreId(),app.getJobId(),fromOffer);
         if (kgInterviewSlotMapper.bookSlotWithCas(slotId, appId) == 0)
         {
             throw new ServiceException("该时段刚刚被占用，请选择其他时段");
@@ -508,7 +678,8 @@ public class KgApplicationServiceImpl implements IKgApplicationService
         interview.setStartTime(slot.getStartTime());
         interview.setEndTime(slot.getEndTime());
         interview.setStatus(INTERVIEW_STATUS_BOOKED);
-        interview.setCreateBy("app:" + operator.getId());
+        interview.setRemark(meeting);
+        interview.setCreateBy((OperatorType.STAFF.equals(operator.getType()) ? "staff:" : "app:") + operator.getId());
         kgInterviewMapper.insertKgInterview(interview);
 
         kgMessageService.send(app.getAppUserId(), "user", MessageCategory.INTERVIEW,
@@ -536,17 +707,12 @@ public class KgApplicationServiceImpl implements IKgApplicationService
     public KgInterview rescheduleInterview(Long appId, Long slotId, String reason, OperatorDTO operator)
     {
         KgApplication app = requireOwnedByUser(appId, parseLong(operator.getId()));
-        // 先锁报名行、用当前读重新确认状态：上面 requireOwnedByUser 是快照读，与撤回 / 终止并发时状态可能已经变了。
-        // 锁住之后，那两条路径的 CAS 要等本事务提交才能继续，它们释放时段时看到的就是改期后的新时段
-        String lockedStatus = kgApplicationMapper.selectStatusForUpdate(appId);
-        if (!ApplicationStatus.INTERVIEW_BOOKED.equals(lockedStatus))
-        {
-            throw new ServiceException("当前状态不能申请改期");
-        }
+        requireAvailablePosition(app.getAppUserId(),appId,app.getJobType());
+        lockInterviewStage(app, ApplicationStatus.INTERVIEW_BOOKED);
         KgInterview interview = kgInterviewMapper.selectByAppIdForUpdate(appId);
         if (interview == null || !INTERVIEW_STATUS_BOOKED.equals(interview.getStatus()))
         {
-            throw new ServiceException("没有待进行的面试");
+            throw new ServiceException("没有待进行的面试", HttpStatus.CONFLICT);
         }
         int used = interview.getRescheduleCount() == null ? 0 : interview.getRescheduleCount().intValue();
         if (used >= MAX_RESCHEDULE)
@@ -586,13 +752,16 @@ public class KgApplicationServiceImpl implements IKgApplicationService
         // 所以必须先还旧的再抢新的，反过来会撞唯一键。
         // 抢不到时抛异常，整个方法的事务回滚，旧时段原样留在 booked —— 不会出现"旧的还了、新的没抢到"。
         Date oldStart = interview.getStartTime();
+        if (slot.getStartTime().equals(oldStart) && slot.getEndTime().equals(interview.getEndTime()))
+            throw new ServiceException("新时段和原时段一样");
+        slotId = KgStaffSlotService.availableSeat(kgJdbcForQuota,slotId,app.getStoreId(),app.getJobId(),false);
         if (interview.getSlotId() != null)
         {
             kgInterviewSlotMapper.releaseSlot(interview.getSlotId(), appId);
         }
         if (kgInterviewSlotMapper.bookSlotWithCas(slotId, appId) == 0)
         {
-            throw new ServiceException("该时段刚刚被占用，请选择其他时段");
+            throw new ServiceException("该时段刚刚被占用，请选择其他时段", HttpStatus.CONFLICT);
         }
         KgInterview update = new KgInterview();
         update.setInterviewId(interview.getInterviewId());
@@ -698,6 +867,7 @@ public class KgApplicationServiceImpl implements IKgApplicationService
 
         if ("pending".equals(intent))
         {
+            requireAvailablePosition(app.getAppUserId(),appId,app.getJobType());
             // "还想考虑"不推进状态，只记录意向，保持在 interview_done 等待用户再次表态
             if (!ApplicationStatus.INTERVIEW_DONE.equals(app.getStatus()))
             {
@@ -832,7 +1002,62 @@ public class KgApplicationServiceImpl implements IKgApplicationService
         return 1;
     }
 
-    /** 该岗位是不是线上任务（线上任务没有面试环节） */
+    /** 同一报名人同时只能有一份在岗的线下工作。 */
+    private static boolean exclusiveJob(String kind)
+    {
+        return "volunteer".equals(kind) || "parttime".equals(kind) || "fulltime".equals(kind);
+    }
+
+    // 发起操作的报名已按操作者城市授权核验；同一报名人的在岗互斥是系统规则，
+    // 其他城市报名也必须计入。这里只执行当前报名人约束，不向调用方返回其他门店资料。
+    private void applicantPolicy(Runnable enforce)
+    {
+        List<Long> scope = AdminCityContext.cities();
+        if (scope == null) { enforce.run(); return; }
+        try { AdminCityContext.clear(); enforce.run(); }
+        finally { AdminCityContext.set(scope); }
+    }
+
+    @Override
+    public void requireAvailablePosition(Long userId, Long appId, String jobType)
+    {
+        if (!exclusiveJob(jobType)) return;
+        kgApplicationMapper.lockApplicant(userId);
+        applicantPolicy(() -> requireFreePosition(userId,appId));
+    }
+
+    private void requireFreePosition(Long userId, Long except)
+    {
+        if (kgApplicationMapper.activePosition(userId, except) != null)
+            throw new ServiceException("你已有在岗的线下岗位，请先在报名进度结束当前工作", HttpStatus.CONFLICT);
+    }
+
+    @Override
+    public void closeOtherPendingPositions(Long applicantId, Long hiredAppId)
+    {
+        applicantPolicy(() -> closeCompetingApplications(applicantId, hiredAppId));
+    }
+
+    private void closeCompetingApplications(Long applicantId, Long hiredAppId)
+    {
+        String reason = "报名人已在其他岗位入职，本次报名自动结束";
+        for (Long id : kgApplicationMapper.pendingPositions(applicantId, hiredAppId))
+        {
+            KgApplication other = kgApplicationMapper.selectKgApplicationByAppId(id);
+            String from = kgApplicationMapper.selectStatusForUpdate(id);
+            if (other == null || from == null || ApplicationStatus.isFinal(from)) continue;
+            other.setStatus(from);
+            transfer(other, ApplicationStatus.TERMINATED, OperatorDTO.system(), reason);
+            KgApplication update = new KgApplication();
+            update.setAppId(id);
+            update.setTerminateReason(reason);
+            kgApplicationMapper.updateKgApplication(update);
+            kgMessageService.send(applicantId, "user", MessageCategory.APPLY, "其他岗位报名已结束", reason,
+                    "application", id, "/pages/jobs/progress?appId=" + id);
+            notifyStaff(other.getStoreId(), MessageCategory.APPLY, "报名流程已结束", reason, id, "/pages/staff/applications?appId=" + id);
+        }
+    }
+
     private boolean isOnlineJob(Long jobId)
     {
         java.util.Map<String, Object> r = kgJdbcForQuota.one("select job_type from kg_job where job_id = :j", com.ruoyi.kangaroo.ext.KgJdbc.p("j", jobId));
@@ -908,6 +1133,13 @@ public class KgApplicationServiceImpl implements IKgApplicationService
                     "报名审核通过",
                     "你的报名已通过审核，请选择视频面试时间。",
                     "application", appId, "/pages/jobs/progress?s=2&appId=" + appId);
+            Long publisher = volunteerPublisher(app);
+            if (publisher != null && !publisher.equals(app.getAppUserId())
+                    && !(OperatorType.STAFF.equals(operator.getType()) && publisher.toString().equals(operator.getId()))) {
+                kgMessageService.send(publisher, "staff", MessageCategory.APPLY, "义工报名审核通过",
+                        "你发布的义工岗位有报名通过审核，点开查看报名进度并安排面试。", "application", appId,
+                        "/pages/staff/applications?appId=" + appId + "&storeId=" + app.getStoreId());
+            }
         }
         else
         {
@@ -980,6 +1212,7 @@ public class KgApplicationServiceImpl implements IKgApplicationService
         requireHiringAction(app, operator, StaffPerms.EDIT);
         assertNotSelfDealing(app, operator, "标记入职");
         // 到预计到店日期当天才可确认；权限先校验，锁住报名后读取与用户页面相同的最新预计日期。
+        if (exclusiveJob(app.getJobType())) kgApplicationMapper.lockApplicant(app.getAppUserId());
         String early = com.ruoyi.kangaroo.ext.staff.ArrivalConfirmationPolicy.waitReason(kgJdbcForQuota, appId, true);
         if (early != null)
         {
@@ -989,6 +1222,7 @@ public class KgApplicationServiceImpl implements IKgApplicationService
 
         KgApplication update = new KgApplication();
         update.setAppId(appId);
+        if (exclusiveJob(app.getJobType())) closeOtherPendingPositions(app.getAppUserId(), app.getAppId());
         update.setOnboardTime(new Date());
         kgApplicationMapper.updateKgApplication(update);
 
@@ -1176,6 +1410,8 @@ public class KgApplicationServiceImpl implements IKgApplicationService
         String from = app.getStatus();
         ApplicationStatus.assertCanTransfer(from, target, operator.getType());
 
+        if (!ApplicationStatus.isFinal(target) || ApplicationStatus.ONBOARDED.equals(target))
+            requireAvailablePosition(app.getAppUserId(), app.getAppId(), app.getJobType());
         int rows = kgApplicationMapper.updateStatusWithCas(app.getAppId(), from, target,
                 operator.getType() + ":" + operator.getId());
         if (rows == 0)
@@ -1319,7 +1555,8 @@ public class KgApplicationServiceImpl implements IKgApplicationService
             staffUserIds.removeAll(service);
         }
         // 这家店没有换工主理人时，报名、面试的通知也给能管这家店的城市负责人（丽江的缺口）
-        if (cityLeads != null)
+        if (cityLeads != null && !(com.ruoyi.kangaroo.ext.staff.RolePhase.isNew() && "有新的候选面试时段".equals(title)
+                && staffSupport != null && staffSupport.hasOtherKeeper(storeId, applicant, "")))
         {
             for (Long lead : cityLeads.standIns(storeId))
             {

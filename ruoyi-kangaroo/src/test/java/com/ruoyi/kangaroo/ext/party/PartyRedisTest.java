@@ -8,6 +8,31 @@ class PartyRedisTest {
  @AfterAll static void close(){if(factory!=null)factory.destroy();}
  AppLoginUser u(long id){AppLoginUser u=new AppLoginUser();u.setUserId(id);u.setNickname("测试"+id);return u;}
  Map<String,Object> action(String code,long uid,String action,String token,String request){return service.command(code,u(uid),action,p("phaseToken",token,"requestId",request));}
+ @Test void monopolyClipsSurviveTurnChangesAndOnlyStayInTheJoinedRoom() {
+  Map<String,Object> room=service.create(u(601),"monopoly","voice-create-601");
+  String code=(String)room.get("code"), token=(String)room.get("voiceToken");
+  action(code,602,"join","","voice-join-602");
+  String request="recording-0001",id="602-"+request;
+  byte[] clip=new byte[32];clip[0]='I';clip[1]='D';clip[2]='3';
+  service.voice(code,602,request,token,3,clip,"audio/mpeg");
+  Map<String,Object> started=action(code,601,"start",(String)room.get("phaseToken"),"voice-start-601");
+  assertNotEquals(room.get("phaseToken"),started.get("phaseToken"));
+  Map<String,Object> retry=service.voice(code,602,request,token,3,new byte[32],"audio/mpeg");
+  assertEquals(1,((List<?>)retry.get("messages")).size());
+  assertEquals("audio/mpeg;"+Base64.getEncoder().encodeToString(clip),service.voiceData(code,601,id));
+  for(long outsider:new long[]{603,604}){
+   assertTrue(((List<?>)service.get(code,outsider).get("messages")).isEmpty());
+   assertThrows(ServiceException.class,()->service.voiceData(code,outsider,id));
+   assertThrows(ServiceException.class,()->service.voice(code,outsider,request,token,2,clip,"audio/mpeg"));
+  }
+  assertThrows(ServiceException.class,()->service.voice(code,602,"another-voice-1","previous-room",2,clip,"audio/mpeg"));
+  assertThrows(ServiceException.class,()->service.voice(code,602,"another-voice-1",token,61,clip,"audio/mpeg"));
+  Map<String,Object> left=action(code,602,"leave",(String)started.get("phaseToken"),"voice-leave-602");
+  assertNull(left.get("voiceToken"));
+  assertThrows(ServiceException.class,()->service.voiceData(code,602,id));
+  String dice=(String)service.create(u(603),"dice","dice-room-603").get("code");
+  assertThrows(ServiceException.class,()->service.voice(dice,603,request,token,3,clip,"audio/mpeg"));
+ }
  @Test void concurrentRollRetryIsOneServerOutcome()throws Exception{
   Map<String,Object>r=service.create(u(101),"dice","create-101-test");String code=(String)r.get("code");assertEquals(code,service.create(u(101),"dice","create-101-test").get("code"));
   assertThrows(ServiceException.class,()->service.create(u(101),"dice","create-101-again"));

@@ -33,6 +33,7 @@ class KgSupportErasureBoundaryTest {
     @BeforeEach void setup(){
         ReflectionTestUtils.setField(service,"db",db);
         ReflectionTestUtils.setField(service,"support",notifications);
+        ReflectionTestUtils.setField(service,"limiter",mock(com.ruoyi.kangaroo.security.AppRateLimiter.class));
         ReflectionTestUtils.setField(account,"db",db);
         ReflectionTestUtils.setField(account,"tokens",tokens);
         ReflectionTestUtils.setField(account,"arrivalTickets",mock(KgArrivalTickets.class));

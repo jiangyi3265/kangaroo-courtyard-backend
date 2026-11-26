@@ -132,6 +132,7 @@ class KgMerchantRolesHooksTest extends com.ruoyi.kangaroo.testsupport.WithJobPho
     private KgStaffJobService jobService(KgJdbc db, KgMerchantRequestService requests)
     {
         KgStaffJobService s = new KgStaffJobService();
+        ReflectionTestUtils.setField(s, "merchantAgreements", mock(KgMerchantAgreements.class));
         ReflectionTestUtils.setField(s, "db", db);
         ReflectionTestUtils.setField(s, "support", mock(StaffSupport.class));
         ReflectionTestUtils.setField(s, "merchantRequests", requests);
@@ -244,6 +245,7 @@ class KgMerchantRolesHooksTest extends com.ruoyi.kangaroo.testsupport.WithJobPho
     private KgOnlineTaskService onlineService(KgJdbc db, KgMerchantRequestService requests)
     {
         KgOnlineTaskService s = new KgOnlineTaskService();
+        ReflectionTestUtils.setField(s, "merchantAgreements", mock(KgMerchantAgreements.class));
         ReflectionTestUtils.setField(s, "db", db);
         ReflectionTestUtils.setField(s, "support", mock(StaffSupport.class));
         ReflectionTestUtils.setField(s, "guard", mock(KgCommunityGuard.class));
@@ -260,6 +262,8 @@ class KgMerchantRolesHooksTest extends com.ruoyi.kangaroo.testsupport.WithJobPho
         b.put("deliverables", "一篇文章");
         b.put("criteria", "不少于 800 字");
         b.put("commissionFen", 10000);
+        b.put("itemsPerPerson", 2);
+        b.put("unitRewardFen", 5000);
         b.put("quota", 1);
         b.put("deadline", java.time.LocalDateTime.now().plusDays(5).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
         return b;

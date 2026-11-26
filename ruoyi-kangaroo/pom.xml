@@ -16,6 +16,12 @@
     </description>
 
     <dependencies>
+        <!-- ImageIO reader for customer-service WebP uploads. -->
+        <dependency>
+            <groupId>com.twelvemonkeys.imageio</groupId>
+            <artifactId>imageio-webp</artifactId>
+            <version>3.12.0</version>
+        </dependency>
         <dependency><groupId>com.github.jsqlparser</groupId><artifactId>jsqlparser</artifactId><version>4.5</version></dependency>
         <dependency>
             <groupId>com.github.tencentyun</groupId>
@@ -77,6 +83,12 @@
         </dependency>
 
         <!-- 单元测试 -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <version>2.2.224</version>
+            <scope>test</scope>
+        </dependency>
         <!-- 集成测试复用生产 Redis serializer，避免自行模拟序列化格式。 -->
         <dependency>
             <groupId>com.ruoyi</groupId>

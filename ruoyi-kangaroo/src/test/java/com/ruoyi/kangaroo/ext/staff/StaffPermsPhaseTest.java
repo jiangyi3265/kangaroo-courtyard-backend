@@ -121,7 +121,7 @@ class StaffPermsPhaseTest
     }
 
     @Test
-    void legacyMatrixIsCellByCellTheBaselineJar()
+    void legacyMatrixPreservesBaselineExceptApprovedMerchantInsuranceAccess()
     {
         assertFalse(RolePhase.isNew(), "默认就是 legacy：读不到库的场景也不能放大权限");
         assertEquals(ITEMS, new ArrayList<String>(StaffPerms.ITEMS.keySet()));
@@ -129,7 +129,9 @@ class StaffPermsPhaseTest
         for (String line : GOLDEN)
         {
             String[] p = line.split("\\|");
-            assertEquals(p[2], cell(p[0], p[1]), p[0] + " · " + p[1]);
+            // 合作商家可办理本店投保及申请退费。审批、付款和导出仍由其他角色经办。
+            String expected = ("merchant".equals(p[0]) && "insurance".equals(p[1])) ? "yes,yes,no,no,no" : p[2];
+            assertEquals(expected, cell(p[0], p[1]), p[0] + " · " + p[1]);
         }
         assertEquals(80, GOLDEN.length);
         assertEquals(Arrays.asList("merchant", "online_staff", "merchant_service", "city_lead", "staff", "keeper", "manager"), StaffPerms.roles());
@@ -164,7 +166,8 @@ class StaffPermsPhaseTest
         expect.add("city_lead|finance|yes,yes,yes,yes,yes");
         expect.add("city_lead|dashboard|yes,no,no,no,yes");
         expect.add("manager|finance|no,no,no,no,no");
-        expect.add("manager|insurance|yes,yes,yes,no,yes");
+        expect.add("manager|insurance|yes,yes,part,no,yes");
+        expect.add("merchant|insurance|yes,yes,no,no,no");
         // staff 没有这一行：九格全 no（online、finance 本来就是 no）
         for (String item : Arrays.asList("activities", "dashboard", "dispatch", "insurance", "jobs", "reviews"))
         {
@@ -201,6 +204,10 @@ class StaffPermsPhaseTest
         }
         assertFalse(StaffPerms.allows(StaffRole.MANAGER, "finance", StaffPerms.VIEW));
         assertTrue(StaffPerms.allows(StaffRole.MANAGER, "intake", StaffPerms.AUDIT), "招募、核实归换工主理人");
+        java.util.Map<String,Object> insurance = StaffPerms.matrix(StaffRole.MANAGER).stream()
+                .filter(row -> "insurance".equals(row.get("code"))).findFirst().get();
+        assertEquals("part", ((List<?>)insurance.get("values")).get(2));
+        assertEquals("可登记保单、可核实一次离店日期", insurance.get("note"));
         assertTrue(StaffPerms.allows(StaffRole.MANAGER, "insurance", StaffPerms.AUDIT), "登记保单号归换工主理人");
         assertFalse(StaffPerms.canRegisterOnlinePayout(StaffRole.MANAGER), "线上付款不归换工主理人");
         assertTrue(StaffPerms.canRegisterOnlinePayout(StaffRole.MERCHANT));

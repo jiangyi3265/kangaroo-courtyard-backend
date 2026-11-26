@@ -244,6 +244,16 @@ class KgSubscribeOutboxIT
         sql.update("insert into kg_chat_member(conv_id,app_user_id,role,muted) values(5,1,'member','1')");
         service.dispatch(id);assertEquals("skipped",status());assertEquals(2,quota());verifyNoInteractions(wx);
     }
+    @Test void savedConsentCanBeAcknowledgedAfterTheTicketExpiresWithoutAddingQuota() {
+        String ticket = String.valueOf(subscriptions.prepare(1L).get("ticket"));
+        Map<String, Object> answer = p("ticket", ticket, "results", p("test-template", "accept"));
+        subscriptions.accept(1L, answer);
+        sql.update("update kg_subscribe_consent set expires_time=date_sub(now(),interval 1 minute) where ticket=?", ticket);
+        assertEquals(Boolean.TRUE, subscriptions.accept(1L, answer).get("alreadyRecorded"));
+        assertEquals(3, quota());
+        assertThrows(RuntimeException.class, () -> subscriptions.accept(2L, answer));
+    }
+
     @Test void personalAccountsDoNotGetStaffOnlyConsentTemplates(){
         sql.update("insert into kg_subscribe_template(biz_key,title,template_id,fields) values('ops_daily','日报','staff-template','thing1=title')");
         assertEquals(1,((List<?>)subscriptions.prepare(1L).get("rows")).size());

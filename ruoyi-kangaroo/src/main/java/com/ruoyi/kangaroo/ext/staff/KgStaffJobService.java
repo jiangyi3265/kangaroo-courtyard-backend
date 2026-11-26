@@ -42,6 +42,7 @@ import com.ruoyi.kangaroo.ext.stay.StayLocation;
 public class KgStaffJobService
 {
     /** 审核通过及之后的状态，用于"通过数/匹配率" */
+    private static final String SHORT_STAFF = "(j.urgent_level > 0 or (j.start_date <= date_add(curdate(), interval 7 day) and j.hired_count < j.headcount))";
     static final String PASSED = "'review_passed','interview_booked','interview_done','user_confirmed','store_confirmed','contract_signed','onboarded'";
 
     private static final List<String> CHANNELS = Arrays.asList("friend", "group", "moments", "link", "poster");
@@ -92,7 +93,7 @@ public class KgStaffJobService
 
     public Map<String, Object> list(StaffSupport.Ctx c, String type, String keyword, String status)
     {
-        StringBuilder where = new StringBuilder(" where j.store_id = :s and j.del_flag = '0'");
+        StringBuilder where = new StringBuilder(" where j.store_id = :s and j.del_flag = '0' and j.staff_archived = 0");
         Map<String, Object> ps = p("s", c.storeId);
         boolean onlineAllowed = StaffPerms.allows(c.role, "online", StaffPerms.VIEW);
         if (!onlineAllowed) where.append(" and j.job_type <> 'online'");
@@ -109,7 +110,7 @@ public class KgStaffJobService
             ps.put("kw", com.ruoyi.kangaroo.ext.KgLike.contains(kw));
             ps.put("kwRaw", kw);
         }
-        String shortCond = "(j.urgent_level > 0 or (j.start_date <= date_add(curdate(), interval 7 day) and j.hired_count < j.headcount))";
+        String shortCond = SHORT_STAFF;
         if ("recruiting".equals(status))
         {
             where.append(" and j.status = 'published' and not ").append(shortCond);
@@ -142,6 +143,7 @@ public class KgStaffJobService
         for (Map<String, Object> r : rows)
         {
             String st = str(r.get("status"));
+            r.put("canArchive", JobStatus.CLOSED.equals(st) && canArchiveClosed(c));
             boolean isShort = StaffSupport.toInt(r.get("shortFlag"), 0) > 0;
             String label;
             String tone;
@@ -195,17 +197,8 @@ public class KgStaffJobService
             r.putAll(conditionView(str(r.get("jobType")), str(r.get("boardType")), st, r.get("genderPref"), r.get("restMode"), r.get("roomType"), r.get("minDays")));
             i++;
         }
-        List<Map<String, Object>> metrics = new ArrayList<Map<String, Object>>();
-        // 「招聘中」和下面「招聘中」筛选同一口径：已上架、不缺人（缺人的单独算「缺人中」）。之前数的是全部已上架，点进去条数对不上
-        Map<String, Object> cnt = db.one("select count(*) total, sum(status = 'published' and not " + shortCond.replace("j.", "") + ") published, "
-                + "sum(status = 'published' and " + shortCond.replace("j.", "") + ") short_cnt, sum(status = 'paused') paused "
-                + "from kg_job where store_id = :s and del_flag = '0'" + (onlineAllowed ? "" : " and job_type <> 'online'"), p("s", c.storeId));
-        metrics.add(metric("全部岗位", cnt.get("total"), ""));
-        metrics.add(metric("招聘中", cnt.get("published"), ""));
-        metrics.add(metric("缺人中", cnt.get("shortCnt"), "amber-text"));
-        metrics.add(metric("已暂停", cnt.get("paused"), ""));
         Map<String, Object> out = new LinkedHashMap<String, Object>();
-        out.put("metrics", metrics);
+        out.put("metrics", storeMetrics(db, c.storeId, onlineAllowed));
         out.put("rows", rows);
         out.put("storeName", c.storeName);
         out.put("canEdit", StaffPerms.allows(c.role, "jobs", StaffPerms.EDIT));
@@ -241,6 +234,20 @@ public class KgStaffJobService
         return out;
     }
 
+    static List<Map<String, Object>> storeMetrics(KgJdbc db, Long storeId, boolean onlineAllowed)
+    {
+        List<Map<String, Object>> metrics = new ArrayList<Map<String, Object>>();
+        // 「招聘中」和下面「招聘中」筛选同一口径：已上架、不缺人（缺人的单独算「缺人中」）。之前数的是全部已上架，点进去条数对不上
+        Map<String, Object> cnt = db.one("select count(*) total, sum(status = 'published' and not " + SHORT_STAFF.replace("j.", "") + ") published, "
+                + "sum(status = 'published' and " + SHORT_STAFF.replace("j.", "") + ") short_cnt, sum(status = 'paused') paused "
+                + "from kg_job where store_id = :s and del_flag = '0' and staff_archived = 0" + (onlineAllowed ? "" : " and job_type <> 'online'"), p("s", storeId));
+        metrics.add(metric("全部岗位", cnt.get("total"), ""));
+        metrics.add(metric("招聘中", cnt.get("published"), ""));
+        metrics.add(metric("缺人中", cnt.get("shortCnt"), "amber-text"));
+        metrics.add(metric("已暂停", cnt.get("paused"), ""));
+        return metrics;
+    }
+
     private static Map<String, Object> metric(String label, Object v, String tone)
     {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
@@ -272,6 +279,15 @@ public class KgStaffJobService
                 "select count(*) from kg_job where job_id in (:ids) and store_id = :s and job_type = 'online' and del_flag = '0'",
                 p("ids", jobIds, "s", c.storeId)) > 0)
             throw new ServiceException("当前角色没有线上任务管理权限", HttpStatus.FORBIDDEN);
+        if ("archive".equals(action))
+        {
+            if (!canArchiveClosed(c)) throw new ServiceException(RolePhase.isNew() ? "当前身份不能删除本店已关闭岗位" : "仅门店商家和换工主理人可删除已关闭岗位", HttpStatus.FORBIDDEN);
+            int archived = db.update("update kg_job set staff_archived=1, update_time=now(), update_by=:u "
+                    + "where job_id in (:ids) and store_id=:s and status='closed' and del_flag='0' and staff_archived=0",
+                    p("ids", jobIds, "s", c.storeId, "u", "staff:" + c.uid()));
+            if (archived > 0) support.op(c, "job_archive", "删除已关闭岗位", "general", archived + " 个岗位", true, null);
+            return archived;
+        }
         String from;
         String to;
         if ("pause".equals(action))
@@ -306,6 +322,12 @@ public class KgStaffJobService
                 p("to", to, "from", from, "ids", jobIds, "s", c.storeId, "u", "staff:" + c.uid()));
         support.op(c, "job_" + action, "pause".equals(action) ? "批量暂停岗位" : "批量恢复岗位", "general", n + " 个岗位", true, null);
         return n;
+    }
+
+    private static boolean canArchiveClosed(StaffSupport.Ctx c)
+    {
+        return StaffPerms.allows(c.role, "jobs", StaffPerms.EDIT)
+                && (StaffRole.MERCHANT.equals(c.role) || StaffRole.MANAGER.equals(c.role) || RolePhase.isCityLead(c.role));
     }
 
     // ---------- 发布 ----------
@@ -738,7 +760,7 @@ public class KgStaffJobService
                 // 换宿换的就是住宿（JobFilterFields.housing 对换工一律算包住），只能选包吃包住或只包住
                 if ("volunteer".equals(type) && !("all".equals(bt) || "room".equals(bt)))
                 {
-                    throw new ServiceException("换宿岗位要提供住宿：请选包吃包住或只包住", 422);
+                    throw new ServiceException("换工岗位要提供住宿：请选包吃包住或只包住", 422);
                 }
                 boardType = bt;
                 boardTyped = true;
@@ -1534,6 +1556,10 @@ public class KgStaffJobService
     /** dim：channel 按渠道 / staff 按员工 / manager 按主理人；近 30 天 */
     public Map<String, Object> shareStats(StaffSupport.Ctx c, Long jobId, String dim)
     {
+        if (StaffRole.MERCHANT.equals(c.role))
+        {
+            throw new ServiceException("合作商家可分享岗位，分享统计仅供内部工作人员查看", HttpStatus.FORBIDDEN);
+        }
         if (jobId != null)
         {
             ownJob(c, jobId);

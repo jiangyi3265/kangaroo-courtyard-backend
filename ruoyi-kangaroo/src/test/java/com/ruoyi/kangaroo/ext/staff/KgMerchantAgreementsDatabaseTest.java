@@ -13,17 +13,22 @@ import static com.ruoyi.kangaroo.ext.KgJdbc.p;
 /** Real isolated MySQL and transactions; never uses a customer account or production data. */
 class KgMerchantAgreementsDatabaseTest {
  static KgJdbc db;static TransactionTemplate tx;static KgMerchantAgreements service;
- static Map<String,Object> originals=new HashMap<>();
+ static List<Map<String,Object>> originals;
  @BeforeAll static void setup(){
   String name=System.getenv("KG_MEMBER_TEST_DB");assertNotNull(name);assertTrue(name.matches("kg_member_exec_[a-f0-9]{32}"));
   DriverManagerDataSource ds=new DriverManagerDataSource("jdbc:mysql://127.0.0.1:3306/"+name+"?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai",System.getenv("KG_MEMBER_TEST_USER"),System.getenv("KG_TEST_DB_PASSWORD"));
   db=new KgJdbc(ds);tx=new TransactionTemplate(new DataSourceTransactionManager(ds));service=new KgMerchantAgreements(db);
-  for(String t:Arrays.asList("volunteer","parttime","managed","online_task"))originals.put(t,db.one("select notice_content from sys_notice where notice_title=:t",p("t",KgMerchantAgreements.title(t))).get("noticeContent"));
+  List<String> titles=new ArrayList<>();
+  for(String type:Arrays.asList("volunteer","parttime","managed","online_task","stay"))titles.add(KgMerchantAgreements.title(type));
+  originals=db.list("select notice_id,notice_content,status from sys_notice where notice_title in (:titles)",p("titles",titles));
  }
  @BeforeEach void reset(){
   db.update("delete from kg_merchant_agreement_consent",p());
-  for(String t:originals.keySet())db.update("update sys_notice set status='0',notice_content=:c where notice_title=:t",p("c",originals.get(t),"t",KgMerchantAgreements.title(t)));
   for(long s:Arrays.asList(801L,802L))if(db.count("select count(*) from kg_store where store_id=:s",p("s",s))==0)db.insert("kg_store",p("store_id",s,"store_name","协议隔离测试店"+s,"city","平潭","status","0","del_flag","0"));
+ }
+ @AfterEach void restorePublishedAgreements(){
+  for(Map<String,Object> original:originals)
+   db.update("update sys_notice set status=:status,notice_content=:noticeContent where notice_id=:noticeId",original);
  }
  StaffSupport.Ctx ctx(long store,long user){StaffSupport.Ctx c=new StaffSupport.Ctx();c.storeId=store;c.storeName="协议隔离测试店"+store;c.role="merchant";c.me=new AppLoginUser();c.me.setUserId(user);c.me.setNickname("测试商家"+user);return c;}
  Map<String,Object> accept(StaffSupport.Ctx c,String type){String v=String.valueOf(service.read(c,type).get("version"));return tx.execute(s->service.accept(c,type,p("agreed",true,"version",v)));}
@@ -65,6 +70,26 @@ class KgMerchantAgreementsDatabaseTest {
   db.update("update sys_notice set status='1' where notice_title=:t",p("t",KgMerchantAgreements.title("managed")));code(503,()->service.read(c,"managed"));
   db.update("update sys_notice set status='0',notice_content='' where notice_title=:t",p("t",KgMerchantAgreements.title("managed")));code(503,()->service.read(c,"managed"));
  }
+ @Test void emptyRichTextCannotBecomeASignedMerchantAgreementOrDepartureNotice() {
+  String emptyEditor = "<p>" + String.join("", Collections.nCopies(55, "&nbsp;&#x200b;")) + "</p>";
+  StaffSupport.Ctx merchant = ctx(801,901);
+  long application = departureApplication(9901L);
+  com.ruoyi.kangaroo.ext.user.KgDepartureNotice departure = new com.ruoyi.kangaroo.ext.user.KgDepartureNotice(db);
+  tx.execute(status -> {
+   status.setRollbackOnly();
+   db.update("update sys_notice set notice_content=:h where notice_title in (:titles)",
+     p("h",emptyEditor,"titles",Arrays.asList(KgMerchantAgreements.title("managed"),com.ruoyi.kangaroo.ext.user.KgDepartureNotice.TITLE)));
+   code(503,()->service.read(merchant,"managed"));
+   String merchantVersion=org.apache.commons.codec.digest.DigestUtils.sha256Hex("managed\n"+emptyEditor);
+   code(503,()->service.accept(merchant,"managed",p("agreed",true,"version",merchantVersion)));
+   code(503,()->departure.read(9901L,application));
+   String departureVersion=org.apache.commons.codec.digest.DigestUtils.sha256Hex(emptyEditor);
+   code(503,()->departure.accept(9901L,application,p("agreed",true,"version",departureVersion)));
+   assertEquals(0,db.count("select count(*) from kg_departure_consent where app_id=:a",p("a",application)));
+   assertEquals(0,db.count("select count(*) from kg_merchant_agreement_consent where store_id=801 and app_user_id=901 and business_type='managed'",p()));
+   return null;
+  });
+ }
  @Test void concurrentDuplicateConfirmationsCreateOneImmutableRecord() throws Exception {
   ExecutorService pool=Executors.newFixedThreadPool(4);
   try{List<Future<?>> results=new ArrayList<>();for(int i=0;i<8;i++)results.add(pool.submit(()->accept(ctx(801,901),"volunteer")));for(Future<?> f:results)f.get(15,TimeUnit.SECONDS);}
@@ -81,11 +106,11 @@ class KgMerchantAgreementsDatabaseTest {
   StaffSupport.Ctx c=ctx(801,901);accept(c,"volunteer");
   code(428,()->tx.execute(s->{service.requireAccepted(c,"volunteer");return null;}));
   accept(c,"volunteer_notice");tx.execute(s->{service.requireAccepted(c,"volunteer");return null;});
+  db.update("update sys_notice set status='1' where notice_title=:t",p("t",KgMerchantAgreements.title("stay")));
   assertEquals(true,service.read(c,"stay").get("draft"));code(409,()->accept(c,"stay"));
   tx.execute(s->{service.requireAccepted(c,"stay");return null;});
   db.update("update sys_notice set status='0' where notice_title=:t",p("t",KgMerchantAgreements.title("stay")));
-  try{code(428,()->tx.execute(s->{service.requireAccepted(c,"stay");return null;}));accept(c,"stay");tx.execute(s->{service.requireAccepted(c,"stay");return null;});}
-  finally{db.update("update sys_notice set status='1' where notice_title=:t",p("t",KgMerchantAgreements.title("stay")));}
+  code(428,()->tx.execute(s->{service.requireAccepted(c,"stay");return null;}));accept(c,"stay");tx.execute(s->{service.requireAccepted(c,"stay");return null;});
  }
  long departureApplication(long user){
   db.update("insert ignore into kg_app_user(user_id,openid,nickname,status,del_flag) values(:u,:o,'行前测试','0','0')",p("u",user,"o","departure-"+user));
@@ -123,6 +148,6 @@ class KgMerchantAgreementsDatabaseTest {
   db.update("update sys_notice set status='0' where notice_title=:t",p("t",title));
   long draft=db.insert("sys_notice",p("notice_title",title,"notice_type","1","notice_content","<p>New inactive draft</p>","status","1"));
   try{assertEquals(false,service.read(c,"stay").get("draft"));code(428,()->tx.execute(s->{service.requireAccepted(c,"stay");return null;}));}
-  finally{db.update("delete from sys_notice where notice_id=:i",p("i",draft));db.update("update sys_notice set status='1' where notice_title=:t",p("t",title));}
+  finally{db.update("delete from sys_notice where notice_id=:i",p("i",draft));}
  }
 }

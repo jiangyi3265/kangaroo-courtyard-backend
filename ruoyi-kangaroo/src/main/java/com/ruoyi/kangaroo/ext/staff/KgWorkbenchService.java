@@ -5,10 +5,13 @@ import static com.ruoyi.kangaroo.ext.KgJdbc.p;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -208,7 +211,7 @@ public class KgWorkbenchService
                 Date t = StaffSupport.parse(r.get("createTime"));
                 out.add(todo("insurance", r.get("applyId"), "保险待办理",
                         str(r.get("insuredName")) + " · " + str(r.get("planName")) + " · 起保 " + str(r.get("startDate")),
-                        plusHours(t, SLA_HOURS.get("insurance")), "sla", "待办理", "amber", "/pages/staff/insurance?tab=pending"));
+                        plusHours(t, SLA_HOURS.get("insurance")), "sla", "待办理", "amber", RolePhase.isCityLead(role) ? "/pages/staff/insurance-account?storeId="+storeId+"&applyId="+r.get("applyId")+"&registrationRole=city_lead" : "/pages/staff/insurance?tab=pending"));
             }
         }
 
@@ -702,6 +705,8 @@ public class KgWorkbenchService
     }
 
     /** 本店在职员工（转派候选），不分待办类型。基线就有的公开方法，类补丁发布不能去掉（build_backend.py 会拦） */
+    @Autowired(required=false) private CityGrantScope cityGrants;
+
     public List<Map<String, Object>> staffs(Long storeId)
     {
         return staffs(storeId, false);
@@ -725,6 +730,14 @@ public class KgWorkbenchService
             m.put("avatar", r.get("avatar"));
             m.put("role", com.ruoyi.kangaroo.enums.StaffRole.label(str(r.get("roleCode"))));
             rows.add(m);
+        }
+        for (Long lead : support.coveredCityLeads(storeId)) {
+            if (rows.stream().anyMatch(row -> lead.equals(KgJdbc.asLong(row.get("userId"))))) continue;
+            Map<String,Object> person = db.one("select user_id,nickname name,avatar from kg_app_user where user_id=:u",p("u",lead));
+            if (person != null) {
+                person.put("role",StaffRole.label(StaffRole.CITY_LEAD));
+                rows.add(person);
+            }
         }
         return rows;
     }
@@ -766,6 +779,15 @@ public class KgWorkbenchService
         Map<String, Object> todo = requireTodo(c.storeId, key);
         Map<String, Object> owner = db.one("select u.user_id, u.nickname, g.role_code from kg_staff_grant g join kg_app_user u on u.user_id = g.app_user_id "
                 + "where g.store_id = :s and g.app_user_id = :o and g.status = '0' and g.del_flag = '0' and g.role_code not in ('merchant_service','city_lead')", p("s", c.storeId, "o", ownerId));
+        boolean lead = support.coveredCityLeads(c.storeId).contains(ownerId);
+        if (lead) owner = db.one("select user_id,nickname,'city_lead' role_code from kg_app_user where user_id=:u and status='0' and del_flag='0'",p("u",ownerId));
+        if (lead && owner != null) {
+            String type = str(todo.get("type"));
+            Map<String,Object> args = p("id",todo.get("bizId"),"s",c.storeId,"u",ownerId);
+            if ((("app_review".equals(type) || "offer".equals(type)) && db.count("select count(*) from kg_application where app_id=:id and store_id=:s and app_user_id=:u",args)>0)
+                    || ("insurance".equals(type) && db.count("select count(*) from kg_insurance_apply where apply_id=:id and store_id=:s and app_user_id=:u",args)>0))
+                throw new ServiceException("负责人须回避本人报名或投保",422);
+        }
         if (owner == null)
         {
             throw new ServiceException("只能转派给本店在职员工", 422);
@@ -784,8 +806,11 @@ public class KgWorkbenchService
         support.op(c, "todo:assign", "待办转派", "general", key + " → " + name, true, null);
         if (!ownerId.equals(c.uid()))
         {
+            String route = str(todo.get("route"));
+            if (lead && "insurance".equals(todo.get("type"))) route = "/pages/staff/insurance-account?applyId="+todo.get("bizId")+"&registrationRole=city_lead";
+            if (lead && !route.contains("storeId=")) route += (route.contains("?") ? "&" : "?") + "storeId=" + c.storeId;
             support.notifyStaff(ownerId, "staff", "有一条待办转派给你", c.name() + " 把「" + str(todo.get("title")) + "」转派给你",
-                    "todo", null, "/pages/staff/index?s=2");
+                    "todo", lead ? KgJdbc.asLong(todo.get("bizId")) : null, lead ? route : "/pages/staff/index?s=2");
         }
         return "已转派给 " + name;
     }
@@ -829,6 +854,59 @@ public class KgWorkbenchService
         return out;
     }
 
+    @Autowired
+    private com.ruoyi.kangaroo.ext.community.KgChatReception reception;
+    @Autowired
+    private com.ruoyi.kangaroo.service.IKgStaffGrantService grants;
+
+    @Transactional(rollbackFor = Exception.class)
+    public String notifyRecruitManager(Long storeId, Long appId)
+    {
+        StaffSupport.Ctx c = support.ctxForStore(storeId);
+        if (!StaffRole.MERCHANT.equals(c.role)) throw new ServiceException("请使用合作商家身份", 403);
+        support.need(c, "jobs", StaffPerms.VIEW, "application_notify", "通知主理人查看报名");
+        Map<String, Object> app = db.must("select a.job_id, a.app_user_id from kg_application a join kg_job j on j.job_id=a.job_id "
+                + "where a.store_id=:s and a.app_id=:a and a.del_flag='0' and j.del_flag='0' and j.job_type in ('volunteer','fulltime','parttime')",
+                p("s", storeId, "a", appId), "本店没有这份招聘报名");
+        com.ruoyi.kangaroo.util.AccountState.requireActive(db, KgJdbc.asLong(app.get("appUserId")));
+        db.must("select app_id from kg_application where app_id=:a and store_id=:s and del_flag='0' for update",
+                p("s",storeId,"a",appId), "本店没有这份招聘报名");
+        Long recipient = reception.volunteerContact(storeId, KgJdbc.asLong(app.get("jobId")));
+        if (recipient != null && recipient.equals(KgJdbc.asLong(app.get("appUserId"))) && RolePhase.isNew())
+            recipient = reception.volunteerContact(storeId,KgJdbc.asLong(app.get("jobId")),recipient);
+        Long applicant = KgJdbc.asLong(app.get("appUserId"));
+        if (RolePhase.isNew() && (recipient == null || !canReviewRecruitment(recipient,storeId))) {
+            Set<Long> reviewers = new LinkedHashSet<>();
+            for (Map<String,Object> g : db.list("select g.app_user_id from kg_staff_grant g join kg_app_user u on u.user_id=g.app_user_id where g.store_id=:s and g.role_code='manager' and g.status='0' and g.del_flag='0' and u.status='0' and u.del_flag='0' order by g.app_user_id",p("s",storeId)))
+                reviewers.add(KgJdbc.asLong(g.get("appUserId")));
+            if (cityGrants != null) reviewers.addAll(cityGrants.holderIds(storeId,Collections.singletonList(StaffRole.MANAGER)));
+            reviewers.remove(applicant);
+            reviewers.remove(c.uid());
+            if (reviewers.isEmpty()) {
+                reviewers.addAll(support.coveredCityLeads(storeId));
+                reviewers.remove(applicant);
+                reviewers.remove(c.uid());
+            }
+            recipient = reviewers.stream().findFirst().orElse(null);
+        }
+        if (recipient == null) throw new ServiceException("本城暂无可接收通知的换工主理人，请联系平台设置", 409);
+        if (recipient.equals(applicant) || !canReviewRecruitment(recipient,storeId))
+            throw new ServiceException("指定主理人无法处理这份报名，请联系平台核对设置", 409);
+        String title = "商家邀请查看报名";
+        if (db.count("select count(*) from kg_message where recipient_id=:u and mode='staff' and del_flag='0' and biz_type='application' and biz_id=:a and title=:t "
+                + "and create_time >= date_sub(now(), interval 1 minute)", p("u",recipient,"a",appId,"t",title)) > 0)
+            return "刚刚已通知主理人";
+        Long message = support.notifyStaffWithId(recipient, "staff", title, "请在报名详情中查看本次招聘申请。",
+                "application", appId, "/pages/staff/applications?s=2&appId=" + appId + "&storeId=" + storeId);
+        if (message == null) throw new ServiceException("主理人已关闭这类通知，请联系平台协助", 409);
+        return "已通知主理人查看报名";
+    }
+
+    private boolean canReviewRecruitment(Long uid, Long storeId) {
+        return grants.loadActiveGrantViews(uid).stream().anyMatch(g -> storeId.equals(g.getStoreId()) && Boolean.TRUE.equals(g.getActive())
+                && (StaffRole.MANAGER.equals(g.getRoleCode()) || RolePhase.isCityLead(g.getRoleCode())));
+    }
+
     // ---------------------------------------------------------------- 简历转发
 
     /**
@@ -845,7 +923,7 @@ public class KgWorkbenchService
         db.one("select app_id from kg_application where app_id=:id for update", p("id",appId));
         Map<String, Object> a = db.must("select a.app_no, a.real_name, j.title, j.job_type from kg_application a join kg_job j on j.job_id = a.job_id "
                 + "where a.app_id = :id and a.store_id = :s and a.del_flag = '0'", p("id", appId, "s", c.storeId), "报名不存在");
-        String tg = "manager".equals(target) ? "manager" : "store";
+        String tg = RolePhase.isCityLead(target) ? target : ("manager".equals(target) ? "manager" : "store");
         String note = suggestion == null ? "" : suggestion.trim();
         if (note.length() > 120)
         {
@@ -856,8 +934,13 @@ public class KgWorkbenchService
         // 否则「已转发给 N 位同事」多算人、开了已读记录也永远凑不满
         boolean onlineJob = "online".equals(str(a.get("jobType")));
         List<Long> targets = new ArrayList<Long>();
-        for (Map<String, Object> r : db.list("select app_user_id, role_code from kg_staff_grant where store_id = :s and status = '0' and del_flag = '0'",
-                p("s", c.storeId)))
+        List<Map<String,Object>> receivers=db.list("select app_user_id, role_code from kg_staff_grant where store_id = :s and status = '0' and del_flag = '0'"
+                + (RolePhase.isNew() ? " and exists(select 1 from kg_app_user u where u.user_id=kg_staff_grant.app_user_id and u.status='0' and u.del_flag='0')" : ""),p("s",c.storeId));
+        if (RolePhase.isNew() && cityGrants != null) {
+            receivers=new ArrayList<>(receivers);
+            receivers.addAll(cityGrants.holders(c.storeId));
+        }
+        for (Map<String,Object> r : receivers)
         {
             String role = str(r.get("roleCode"));
             if ("manager".equals(tg) && !com.ruoyi.kangaroo.enums.StaffRole.MANAGER.equals(role))
@@ -874,10 +957,15 @@ public class KgWorkbenchService
                 continue;
             }
             Long uid = KgJdbc.asLong(r.get("appUserId"));
-            if (uid != null && !uid.equals(c.uid()) && !targets.contains(uid))
+            if (uid != null && !uid.equals(c.uid()) && !targets.contains(uid) && (!RolePhase.isNew() || !uid.equals(KgJdbc.asLong(subject.get("appUserId")))))
             {
                 targets.add(uid);
             }
+        }
+        if (StaffRole.CITY_LEAD.equals(tg) || targets.isEmpty()) {
+            if (StaffRole.CITY_LEAD.equals(tg)) targets.clear();
+            for (Long lead : support.coveredCityLeads(c.storeId))
+                if (!lead.equals(c.uid()) && !lead.equals(KgJdbc.asLong(subject.get("appUserId")))) targets.add(lead);
         }
         if (targets.isEmpty())
         {
@@ -891,7 +979,7 @@ public class KgWorkbenchService
         {
             // 收件人把这类员工通知关掉时 send 返回 null —— 那条提醒确实没发出去，不能算进"已转发"
             Long msgId = support.notifyStaffWithId(uid, "staff", c.name() + " 转来一份简历", content, "application", appId,
-                    "/pages/staff/applications?s=2&appId=" + appId);
+                    "/pages/staff/applications?s=2&appId=" + appId + (RolePhase.isNew() ? "&storeId=" + c.storeId : ""));
             if (msgId != null)
             {
                 sent++;
@@ -909,7 +997,7 @@ public class KgWorkbenchService
         row.put("track", track ? "1" : "0");
         row.put("create_time", new Date());
         db.insert("kg_resume_forward", row);
-        support.op(c, "resume:forward", "简历转发", "general", "报名 " + str(a.get("appNo")) + " → " + ("manager".equals(tg) ? "换工主理人" : "门店群"), true, null);
+        support.op(c, "resume:forward", "简历转发", "general", "报名 " + str(a.get("appNo")) + " → " + ("manager".equals(tg) ? "换工主理人" : StaffRole.CITY_LEAD.equals(tg) ? "城市负责人" : "门店群"), true, null);
 
         String who = "manager".equals(tg) ? "换工主理人" : "同事";
         Map<String, Object> out = new LinkedHashMap<String, Object>();
@@ -939,7 +1027,7 @@ public class KgWorkbenchService
         {
             Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("from", r.get("fromName"));
-            m.put("target", "cross_store".equals(str(r.get("target"))) ? str(r.get("targetStoreName")) : ("manager".equals(str(r.get("target"))) ? "换工主理人" : "门店群"));
+            m.put("target", "cross_store".equals(str(r.get("target"))) ? str(r.get("targetStoreName")) : ("manager".equals(str(r.get("target"))) ? "换工主理人" : StaffRole.CITY_LEAD.equals(r.get("target")) ? "城市负责人" : "门店群"));
             m.put("suggestion", r.get("suggestion"));
             m.put("time", StaffSupport.fmt(StaffSupport.parse(r.get("createTime")), "MM-dd HH:mm"));
             String ids = str(r.get("msgIds"));

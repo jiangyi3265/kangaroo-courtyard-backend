@@ -190,7 +190,7 @@ class KgMerchantRequestServiceTest
         verify(tokens).refreshGrants(eq(DALI_MANAGER), any());
         verify(support).notifyStaff(eq(DALI_MANAGER), anyString(), anyString(), anyString(), eq("merchant_request"), eq(500L), eq("/pages/staff/jobs?storeId=" + MERCHANT_STORE));
         verify(support, never()).notifyStaff(eq(LIJIANG_MANAGER), anyString(), anyString(), anyString(), anyString(), anyLong(), anyString());
-        verify(support).notifyStaff(eq(DALI_LEAD), anyString(), anyString(), anyString(), eq("merchant_request"), eq(500L), anyString());
+        verify(support, never()).notifyStaff(eq(DALI_LEAD), anyString(), anyString(), anyString(), anyString(), anyLong(), anyString());
     }
 
     @Test
@@ -211,7 +211,7 @@ class KgMerchantRequestServiceTest
         assertEquals(KgMerchantRequestService.UNASSIGNED, insertedRequest().get("status"));
         verify(db, never()).insert(eq("kg_staff_grant"), anyMap());
         verify(support, never()).notifyStaff(eq(LIJIANG_MANAGER), anyString(), anyString(), anyString(), anyString(), anyLong(), anyString());
-        verify(support).notifyStaff(eq(DALI_LEAD), anyString(), anyString(), contains("转平台"), anyString(), anyLong(), anyString());
+        verify(support, never()).notifyStaff(eq(DALI_LEAD), anyString(), anyString(), anyString(), anyString(), anyLong(), anyString());
     }
 
     @Test
@@ -252,6 +252,73 @@ class KgMerchantRequestServiceTest
 
         staff(StaffRole.MANAGER);
         assertEquals(KgMerchantRequestService.UNASSIGNED, service.onlineTaskCreated(ctx(MERCHANT_STORE, MERCHANT, StaffRole.MERCHANT), 89L, "写推文", "内容").get("requestStatus"));
+    }
+
+    @Test
+    void cityGrantForwardCandidateHasTheirNickname() {
+        onRequest(request("managed", KgMerchantRequestService.PENDING_VERIFY, "大理"));
+        staff(StaffRole.MERCHANT_SERVICE);
+        CityGrantScope city=mock(CityGrantScope.class);ReflectionTestUtils.setField(service,"cityGrants",city);
+        when(city.holders(MERCHANT_STORE)).thenReturn(Collections.singletonList(p("appUserId",801L,"roleCode","merchant_service")));
+        when(db.list(contains("select user_id,nickname from kg_app_user"),anyMap())).thenReturn(Collections.singletonList(p("userId",801L,"nickname","阿岚")));
+        assertEquals(Collections.singletonList(p("userId",801L,"name","阿岚")),service.intakeOptions(ctx(DALI_STORE,DALI_MANAGER,StaffRole.MANAGER),500L).get("serviceStaff"));
+    }
+
+    @Test
+    void forwardingUsesTheEligibleRecipientsShownForThisRequest()
+    {
+        onRequest(request("managed", KgMerchantRequestService.PENDING_VERIFY, "大理"));
+        when(db.one(contains("from kg_staff_grant where app_user_id"), eq(p("u", DALI_SERVICE, "s", MERCHANT_STORE))))
+                .thenReturn(p("roleCode","merchant_service","status","1","delFlag","0"));
+        when(support.coveredCityLeads(MERCHANT_STORE)).thenReturn(Collections.singletonList(DALI_LEAD));
+        StaffSupport.Ctx actor = ctx(DALI_STORE, DALI_MANAGER, StaffRole.MANAGER);
+        when(db.list(contains("select user_id,nickname from kg_app_user"),anyMap())).thenReturn(Collections.singletonList(p("userId",DALI_LEAD,"nickname","小林")));
+        Map<String,Object> options = service.intakeOptions(actor, 500L);
+        assertEquals("城市负责人", options.get("destination"));
+        assertEquals(Collections.singletonList(p("userId", DALI_LEAD, "name", "小林")), options.get("serviceStaff"));
+        assertEquals("forwarded", service.intakeForward(actor,500L,null,null).get("requestStatus"));
+        verify(support).notifyStaff(eq(DALI_LEAD), anyString(), eq("有商家需求转给你"), anyString(), eq("merchant_request"), eq(500L), contains("requestId=500"));
+    }
+
+    @Test
+    void forwardedManualEntryExcludesAuthorEvenWhenHoldingARealServiceRole()
+    {
+        Map<String,Object> row = request("managed", "pending_verify", "大理");
+        row.put("createBy", "staff:" + DALI_SERVICE);
+        onRequest(row);
+        when(support.coveredCityLeads(MERCHANT_STORE)).thenReturn(Arrays.asList(DALI_SERVICE,DALI_LEAD));
+        StaffSupport.Ctx actor = ctx(DALI_STORE, DALI_MANAGER, StaffRole.MANAGER);
+        assertEquals("城市负责人",service.intakeOptions(actor,500L).get("destination"));
+        service.intakeForward(actor,500L,null,null);
+        verify(support,never()).notifyStaff(eq(DALI_SERVICE),anyString(),eq("有商家需求转给你"),anyString(),anyString(),anyLong(),anyString());
+        verify(support).notifyStaff(eq(DALI_LEAD),anyString(),eq("有商家需求转给你"),anyString(),anyString(),eq(500L),anyString());
+        assertTrue(service.intakeOptions(actor,null).containsKey("merchantStores"));
+    }
+
+    @Test
+    void manualEntryRoutesAroundTheDualRoleAuthorBeforeAndAfterFallback()
+    {
+        CityLeadScope leads = mock(CityLeadScope.class);
+        ReflectionTestUtils.setField(service, "cityLeads", leads);
+        when(leads.town(any())).thenAnswer(i -> cities.jobCity(i.getArgument(0)));
+        staff(StaffRole.CITY_LEAD, row(DALI_MANAGER,DALI_STORE,"大理"), row(DALI_LEAD,DALI_STORE,"大理"));
+        Map<Long,Map<String,Object>> stores = Collections.singletonMap(DALI_STORE,p("city","大理"));
+        when(leads.stores(anyLong())).thenReturn(stores);
+        Map<String,Object> b = form();
+        b.put("requestType","managed");
+        b.put("storeName","手填小店");
+        StaffSupport.Ctx actor = ctx(DALI_STORE, DALI_MANAGER, StaffRole.MANAGER);
+        assertEquals("pending_verify", service.intakeSubmit(actor,b).get("requestStatus"));
+        verify(support).notifyStaff(eq(DALI_LEAD),anyString(),eq("有商家需求待核实"),anyString(),anyString(),eq(500L),anyString());
+        verify(support,never()).notifyStaff(eq(DALI_MANAGER),anyString(),eq("有商家需求待核实"),anyString(),anyString(),eq(500L),anyString());
+        Map<String,Object> saved = request("managed","pending_verify","大理");
+        saved.put("createBy","staff:"+DALI_MANAGER);
+        saved.put("storeId", null);
+        onRequest(saved);
+        actor.actingFrom=StaffRole.CITY_LEAD;
+        assertEquals(403,code(() -> service.intakeDetail(actor,500L)));
+        staff(StaffRole.CITY_LEAD, row(DALI_MANAGER,DALI_STORE,"大理"));
+        assertEquals("unassigned",service.intakeSubmit(actor,b).get("requestStatus"));
     }
 
     // ------------------------------------------------------------------ 城市隔离
@@ -298,6 +365,10 @@ class KgMerchantRequestServiceTest
     @Test
     void cityLeadSeesOnlyHisCityAndPhoneIsMasked()
     {
+        CityLeadScope leads = mock(CityLeadScope.class);
+        ReflectionTestUtils.setField(service,"cityLeads",leads);
+        when(leads.town(any())).thenAnswer(i -> cities.jobCity(i.getArgument(0)));
+        when(leads.covers(DALI_LEAD, MERCHANT_STORE)).thenReturn(true);
         onRequest(request("volunteer", KgMerchantRequestService.DISPATCHED, "大理"));
         assertEquals(403, code(() -> service.cityDetail(ctx(LIJIANG_STORE, 2003L, StaffRole.CITY_LEAD), 500L)));
         Map<String, Object> d = service.cityDetail(ctx(DALI_STORE, DALI_LEAD, StaffRole.CITY_LEAD), 500L);
@@ -473,6 +544,7 @@ class KgMerchantRequestServiceTest
     {
         Map<String, Object> b = form();
         b.put("requestType", "cloud_chain");
+        staff(StaffRole.MANAGER, row(1999L, DALI_STORE, "大理"));
         b.put("storeName", "还没开通的小店");
         Map<String, Object> out = service.intakeSubmit(ctx(DALI_STORE, DALI_MANAGER, StaffRole.MANAGER), b);
         assertEquals(KgMerchantRequestService.PENDING_VERIFY, out.get("requestStatus"));
@@ -825,7 +897,7 @@ class KgMerchantRequestServiceTest
 
         service.dispatchJob(ctx(MERCHANT_STORE, MERCHANT, StaffRole.MERCHANT), 77L, "volunteer", "招换工", "内容");
         verify(db, atLeastOnce()).list(argThat(sql -> sql != null && sql.contains("g.role_code = :r") && !sql.contains("also_service")), argThat(m -> StaffRole.MANAGER.equals(m.get("r"))));
-        verify(db, atLeastOnce()).list(argThat(sql -> sql != null && sql.contains("g.role_code = :r") && !sql.contains("also_service")), argThat(m -> StaffRole.CITY_LEAD.equals(m.get("r"))));
+        verify(db, never()).list(anyString(), argThat(m -> m != null && StaffRole.CITY_LEAD.equals(m.get("r"))));
     }
 
     @Test
@@ -973,7 +1045,7 @@ class KgMerchantRequestServiceTest
         Map<String, Object> out = service.dispatchJob(ctx(MERCHANT_STORE, MERCHANT, StaffRole.MERCHANT), 77L, "volunteer", "招换工", "内容");
         assertEquals(KgMerchantRequestService.UNASSIGNED, out.get("requestStatus"));
         assertEquals("已提交，本城没有其他换工主理人，平台会尽快安排", out.get("message"), "他自己就是换工主理人，不能说本城没有");
-        verify(support).notifyStaff(eq(DALI_LEAD), anyString(), anyString(), contains("本城没有其他换工主理人"), anyString(), anyLong(), anyString());
+        verify(support, never()).notifyStaff(eq(DALI_LEAD), anyString(), anyString(), anyString(), anyString(), anyLong(), anyString());
         verify(support, never()).notifyStaff(eq(MERCHANT), anyString(), anyString(), anyString(), anyString(), anyLong(), anyString());
     }
 
@@ -993,7 +1065,7 @@ class KgMerchantRequestServiceTest
         staff(StaffRole.MANAGER, row(LIJIANG_MANAGER, LIJIANG_STORE, "丽江"));
         Map<String, Object> out = service.dispatchJob(ctx(MERCHANT_STORE, MERCHANT, StaffRole.MERCHANT), 77L, "volunteer", "招换工", "内容");
         assertEquals("已提交，本城暂时没有换工主理人，平台会尽快安排", out.get("message"));
-        verify(support).notifyStaff(eq(DALI_LEAD), anyString(), anyString(), contains("本城还没有换工主理人"), anyString(), anyLong(), anyString());
+        verify(support, never()).notifyStaff(eq(DALI_LEAD), anyString(), anyString(), anyString(), anyString(), anyLong(), anyString());
     }
 
     @Test

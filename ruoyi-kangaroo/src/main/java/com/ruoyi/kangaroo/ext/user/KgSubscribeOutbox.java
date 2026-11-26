@@ -137,7 +137,7 @@ public class KgSubscribeOutbox
         String encodedScope;
         try { encodedScope=URLEncoder.encode(selectedScope,"UTF-8").replace("+","%20"); }
         catch(UnsupportedEncodingException e) { throw new IllegalStateException(e); }
-        String page = "pages/profile/subscription-message?id="+row.get("msgId")+"&mode="+("staff".equals(message.get("mode"))?"staff":"user")+"&scope="+encodedScope;
+        String page = "pages/messages/index?subscriptionId="+row.get("msgId")+"&mode="+("staff".equals(message.get("mode"))?"staff":"user")+"&scope="+encodedScope;
         Map<String, Object> work = new LinkedHashMap<String, Object>(row);
         work.put("openid", user.get("openid")); work.put("page", page);
         work.put("data",data);

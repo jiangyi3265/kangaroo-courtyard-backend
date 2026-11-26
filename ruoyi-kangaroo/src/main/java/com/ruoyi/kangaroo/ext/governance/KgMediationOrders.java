@@ -32,8 +32,9 @@ import com.ruoyi.common.exception.ServiceException;
     public Map<String,Object> mineOne(Long uid,String type,Long oid){
         Map<String,Object> o=order(type,oid);
         if(!uid.equals(id(o.get("userId")))&&!merchant(uid,id(o.get("storeId"))))denied();
-        boolean done=settled(type,oid),eligible=!done&&eligible(o);
+        boolean done=settled(type,oid),eligible=!done&&eligibleFor(o,uid);
         Map<String,Object> out=p("orderId",oid,"orderType",type,"orderNo",o.get("orderNo"),"storeName",o.get("storeName"),"eligible",eligible);
+        out.put("volunteerApplicant",volunteerApplicant(o,uid));
         existingCase(out,uid,type,oid);
         if(done)out.put("reason",SETTLED);
         else if(!eligible)out.put("reason","订单当前不可申请调解");
@@ -53,13 +54,28 @@ import com.ruoyi.common.exception.ServiceException;
         String sql;
         // 签约后被终止（contract_signed→terminated）的报名不会有 volunteer_done_time（只在入职时写），按终止那条状态日志的时间起算 15 天；
         // 签约前就终止的取不到这条日志，completed_at 为空，照旧不能申请
-        if("application".equals(type))sql="select a.app_id order_id,a.app_no order_no,a.app_user_id user_id,coalesce(j.recruit_store_id,a.store_id) store_id,a.status,coalesce(a.volunteer_done_time,case when a.status='terminated' then (select max(l.create_time) from kg_application_log l where l.app_id=a.app_id and l.from_status='contract_signed' and l.to_status='terminated') end) completed_at,j.job_type title from kg_application a join kg_job j on j.job_id=a.job_id where a.app_id=:id and a.del_flag='0' and j.job_type in ('volunteer','parttime','fulltime')";
+        if("application".equals(type))sql="select a.app_id order_id,a.app_no order_no,a.app_user_id user_id,coalesce(j.recruit_store_id,a.store_id) store_id,a.status,coalesce(a.volunteer_done_time,case when a.status='terminated' then (select max(l.create_time) from kg_application_log l where l.app_id=a.app_id and l.from_status='contract_signed' and l.to_status='terminated') end) completed_at,j.job_type title,j.job_type,case when j.job_type='volunteer' and a.status in ('review_rejected','terminated') then coalesce((select max(l.create_time) from kg_application_log l where l.app_id=a.app_id and l.to_status=a.status),a.update_time) end decision_at from kg_application a join kg_job j on j.job_id=a.job_id where a.app_id=:id and a.del_flag='0' and j.job_type in ('volunteer','parttime','fulltime')";
         else if("stay".equals(type))sql="select order_id,order_no,app_user_id user_id,store_id,status,checked_out_time completed_at,'旅居' title from kg_stay_order where order_id=:id and del_flag='0'";
         else if("activity".equals(type))sql="select g.signup_id order_id,g.signup_no order_no,g.app_user_id user_id,a.store_id,g.status,a.end_time completed_at,a.title,g.checkin_time,a.status activity_status from kg_activity_signup g join kg_activity a on a.activity_id=g.activity_id where g.signup_id=:id and g.del_flag='0' and a.store_id is not null";
         else throw new ServiceException("不支持此订单类型",422);
         Map<String,Object> r=must(db,sql,p("id",oid),"订单不存在",404);
         Map<String,Object> store=must(db,"select store_name,city from kg_store where store_id=:s",p("s",r.get("storeId")),"订单门店不存在",404);r.putAll(store);r.put("orderType",type);return r;
     }
+    boolean volunteerApplicant(Map<String,Object> order,Long uid){
+        return "application".equals(order.get("orderType")) && "volunteer".equals(order.get("jobType"))
+                && uid.equals(id(order.get("userId")));
+    }
+
+    public boolean eligibleFor(Map<String,Object> order,Long uid){
+        if(eligible(order))return true;
+        if(!volunteerApplicant(order,uid))return false;
+        String state=str(order.get("status"));
+        if(Arrays.asList("submitted","review_passed","interview_booked","interview_done","user_confirmed","store_confirmed").contains(state))return true;
+        if(!Arrays.asList("review_rejected","terminated").contains(state)||order.get("decisionAt")==null)return false;
+        java.time.LocalDateTime decision=time(order.get("decisionAt"));
+        return !decision.isAfter(now())&&!decision.plusDays(15).isBefore(now());
+    }
+
     public boolean eligible(Map<String,Object> o){
         String state=str(o.get("status")),type=str(o.get("orderType"));
         // A signed applicant may need help precisely because arrival is disputed;
@@ -73,11 +89,13 @@ import com.ruoyi.common.exception.ServiceException;
     public Map<String,Object> mine(Long uid,String role,int page){
         boolean shop="merchant".equals(role);
         String scope=shop?"o.store_id in(select store_id from kg_staff_grant where app_user_id=:u and role_code='merchant' and status='0' and del_flag='0')":"o.user_id=:u";
-        String union="select 'application' order_type,a.app_id order_id,a.app_no order_no,a.app_user_id user_id,coalesce(j.recruit_store_id,a.store_id) store_id,a.status,j.title from kg_application a join kg_job j on j.job_id=a.job_id where a.del_flag='0' and j.job_type in ('volunteer','parttime','fulltime') and a.status in ('contract_signed','onboarded','completed','terminated') union all select 'stay',order_id,order_no,app_user_id,store_id,status,'旅居订单' from kg_stay_order where del_flag='0' and status in ('checked_in','completed','cancelled','refunded','closed') union all select 'activity',g.signup_id,g.signup_no,g.app_user_id,a.store_id,g.status,a.title from kg_activity_signup g join kg_activity a on a.activity_id=g.activity_id where g.del_flag='0' and a.store_id is not null and (g.checkin_time is not null or g.status in ('closed','cancelled'))";
+        String union="select 'application' order_type,a.app_id order_id,a.app_no order_no,a.app_user_id user_id,coalesce(j.recruit_store_id,a.store_id) store_id,a.status,j.title from kg_application a join kg_job j on j.job_id=a.job_id where a.del_flag='0' and j.job_type in ('volunteer','parttime','fulltime') and (a.status in ('contract_signed','onboarded','completed','terminated')"+(shop?"":" or (j.job_type='volunteer' and a.status in ('submitted','review_passed','review_rejected','interview_booked','interview_done','user_confirmed','store_confirmed'))")+") union all select 'stay',order_id,order_no,app_user_id,store_id,status,'旅居订单' from kg_stay_order where del_flag='0' and status in ('checked_in','completed','cancelled','refunded','closed') union all select 'activity',g.signup_id,g.signup_no,g.app_user_id,a.store_id,g.status,a.title from kg_activity_signup g join kg_activity a on a.activity_id=g.activity_id where g.del_flag='0' and a.store_id is not null and (g.checkin_time is not null or g.status in ('closed','cancelled'))";
         Map<String,Object> result=db.page("select o.*,s.store_name from ("+union+") o join kg_store s on s.store_id=o.store_id where "+scope+" order by o.order_id desc",p("u",uid),page,20);
         for(Map<String,Object> r:(List<Map<String,Object>>)result.get("rows")){
             boolean done=settled(str(r.get("orderType")),id(r.get("orderId")));
-            r.put("eligible",!done&&eligible(order(str(r.get("orderType")),id(r.get("orderId")))));
+            Map<String,Object> item=order(str(r.get("orderType")),id(r.get("orderId")));
+            r.put("eligible",!done&&eligibleFor(item,uid));
+            r.put("volunteerApplicant",volunteerApplicant(item,uid));
             if(done)r.put("reason",SETTLED);
             existingCase(r,uid,str(r.get("orderType")),id(r.get("orderId")));
         }

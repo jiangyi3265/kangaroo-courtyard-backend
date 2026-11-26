@@ -86,6 +86,11 @@ public class KgPointMallService {
         Map<String, Object> old = db.one("select * from kg_point_goods_order where app_user_id=:u and request_key=:k", p("u", uid, "k", key));
         if (old != null) {
             if (num(old.get("goodsId")) != goodsId) throw new ServiceException("请求编号已用于其他商品，请刷新后重试", 409);
+            boolean matches = integer(b.get("pointsCost"), 1, 10000000, "兑换积分") == num(old.get("pointsCost"))
+                    && str(old.get("recipient")).equals(str(b.get("recipient")).trim())
+                    && str(old.get("phone")).equals(str(b.get("phone")).trim())
+                    && (!"shipping".equals(old.get("deliveryMode")) || str(old.get("address")).equals(str(b.get("address")).trim()));
+            if (!matches) throw new ServiceException("这笔兑换已经提交，修改的内容未保存，请到兑换记录核对原订单", 409);
             return old;
         }
         Map<String, Object> goods = db.must("select * from kg_point_goods where goods_id=:id for update", p("id", goodsId), "商品不存在");

@@ -22,6 +22,7 @@ import com.ruoyi.kangaroo.security.StaffGrantView;
 public class KgVolunteerDailyService {
     private static final Logger LOG = LoggerFactory.getLogger(KgVolunteerDailyService.class);
     static final String ACTIVE = "'store_confirmed','contract_signed','onboarded'";
+    private static final String NOT_ENDED = "a.offboard_time is null and a.volunteer_done_time is null";
     static final String ROUTE = "/pages/staff/volunteers";
     @Autowired private KgJdbc db;
     @Autowired private StaffSupport support;
@@ -45,6 +46,15 @@ public class KgVolunteerDailyService {
     /** 切换前城市负责人只从 /app/staff/city/overview 进来，名单上不能操作；切换后他有岗位权限，manageable 里算他的门店 */
     static boolean eligible(String role) { return Arrays.asList("manager","keeper","staff","city_lead").contains(role); }
     String city(Object raw) { return cities.jobCity(str(raw)); }
+    static boolean specificCity(String town) {
+        return town != null && !town.isEmpty() && !Arrays.asList("全国","不限","全部城市").contains(town);
+    }
+
+    /** 报名详情先校验发布门店，代招还允许实际接待门店查看履约信息。 */
+    static Long detailStoreId(Set<Long> allowed, Long publisher, Long reception) {
+        if (publisher != null && allowed.contains(publisher)) return publisher;
+        return reception != null && allowed.contains(reception) ? reception : null;
+    }
 
     public Map<String,Object> overview(Long storeId) {
         StaffSupport.Ctx ctx = support.ctx(storeId);
@@ -52,9 +62,12 @@ public class KgVolunteerDailyService {
         Map<String,Object> store = db.one("select city from kg_store where store_id=:id and del_flag='0' and status='0'",p("id",ctx.storeId));
         if (store == null) throw new ServiceException("当前授权门店已停用",403);
         String town = city(store.get("city"));
-        if (town.isEmpty() || Arrays.asList("全国","不限").contains(town)) throw new ServiceException("请先在后台为当前门店设置所在城市",422);
+        if (!specificCity(town)) throw new ServiceException("请先在后台为当前门店设置所在城市",422);
         Set<Long> manageable = new HashSet<Long>();
-        for (StaffGrantView g : ctx.me.getStaffGrants()) if (Boolean.TRUE.equals(g.getActive()) && StaffPerms.allows(g.getRoleCode(),"jobs",StaffPerms.VIEW)) manageable.add(g.getStoreId());
+        for (StaffGrantView g : ctx.me.getStaffGrants()) {
+            if (Boolean.TRUE.equals(g.getActive()) && ctx.role.equals(g.getRoleCode())
+                    && StaffPerms.allows(g.getRoleCode(),"jobs",StaffPerms.VIEW)) manageable.add(g.getStoreId());
+        }
         LocalDate day = today();
         List<Map<String,Object>> shops = new ArrayList<Map<String,Object>>();
         Map<Long,Map<String,Object>> grouped = new LinkedHashMap<Long,Map<String,Object>>();
@@ -75,15 +88,17 @@ public class KgVolunteerDailyService {
             if (gap > 0) { shop.put("shortfall",num(shop.get("shortfall"))+gap); list(shop,"jobs").add(p("jobId",id,"title",j.get("title"),"shortfall",gap)); }
         }
         long arriving=0,leaving=0,reminding=0,missing=0;
-        if (!ids.isEmpty()) for (Map<String,Object> a : db.list("select a.app_id,a.job_id,a.store_id,a.real_name,a.status,a.arrival_date,a.stay_days,coalesce(r.arrive_date,a.arrival_date) expected_arrival "
+        if (!ids.isEmpty()) for (Map<String,Object> a : db.list("select a.app_id,a.job_id,a.store_id,a.real_name,a.status,a.arrival_date,a.stay_days,coalesce(r.arrive_date,a.arrival_date) expected_arrival, "
+                + "case when "+NOT_ENDED+" then 0 else 1 end employment_ended "
                 + "from kg_application a left join kg_app_arrival r on r.app_id=a.app_id where a.del_flag='0' and a.job_id in (:ids) and a.status in ("+ACTIVE+") order by a.arrival_date,a.app_id",p("ids",ids))) {
             Map<String,Object> j = byJob.get(KgJdbc.asLong(a.get("jobId")));
             Map<String,Object> shop = grouped.get(KgJdbc.asLong(j.get("shopId")));
             LocalDate finish = end(a.get("arrivalDate"),a.get("stayDays"));
-            boolean manage = manageable.contains(KgJdbc.asLong(a.get("storeId")));
-            Map<String,Object> person = p("appId",a.get("appId"),"publisherStoreId",a.get("storeId"),"name",str(a.get("realName")).isEmpty()?"换工":a.get("realName"),
-                    "jobTitle",j.get("title"),"arrivalDate",a.get("expectedArrival"),"endDate",finish==null?null:finish.toString(),"status",a.get("status"),"canManage",manage);
+            Long detailStore = detailStoreId(manageable,KgJdbc.asLong(a.get("storeId")),KgJdbc.asLong(j.get("recruitStoreId")));
+            Map<String,Object> person = p("appId",a.get("appId"),"publisherStoreId",a.get("storeId"),"detailStoreId",detailStore,"name",str(a.get("realName")).isEmpty()?"换工":a.get("realName"),
+                    "jobTitle",j.get("title"),"arrivalDate",a.get("expectedArrival"),"endDate",finish==null?null:finish.toString(),"status",a.get("status"),"canManage",detailStore!=null);
             if (day.equals(date(a.get("expectedArrival")))) { list(shop,"arrivals").add(person); arriving++; }
+            if (num(a.get("employmentEnded")) != 0) continue;
             if (finish==null) missing++;
             else if (!finish.isBefore(day) && !finish.isAfter(day.plusDays(7))) {
                 long left=ChronoUnit.DAYS.between(day,finish); person.put("daysLeft",left); person.put("needsContact",left<=5);
@@ -105,7 +120,7 @@ public class KgVolunteerDailyService {
     /** 先读岗位公开维度确定城市，再限岗位ID读取人员；招聘方资料不串到发布方。 */
     List<Map<String,Object>> jobs(String town) {
         List<Map<String,Object>> out = new ArrayList<Map<String,Object>>();
-        for(Map<String,Object> j:db.list("select j.job_id,j.store_id,j.title,j.status,j.headcount,coalesce(nullif(j.city,''),s.city) city, "
+        for(Map<String,Object> j:db.list("select j.job_id,j.store_id,j.recruit_store_id,j.title,j.status,j.headcount,coalesce(nullif(j.city,''),s.city) city, "
                 + "coalesce(j.recruit_store_id,j.store_id) shop_id,s.store_name shop_name,s.cover shop_cover, "
                 + "(select count(*) from kg_application a where a.job_id=j.job_id and a.del_flag='0' and a.status in ("+ACTIVE+")) occupied "
                 + "from kg_job j join kg_store s on s.store_id=coalesce(j.recruit_store_id,j.store_id) join kg_store p on p.store_id=j.store_id "
@@ -145,7 +160,7 @@ public class KgVolunteerDailyService {
             for(String f:WEEK_COUNTS) add(shop,f,num(a.get(f)));
         }
         for(Map<String,Object> a:db.list("select a.job_id, count(*) n from kg_application a where a.del_flag='0' and a.job_id in (:ids) and a.status in ("+ACTIVE+") "
-                + "and a.stay_days between 1 and 3650 and date_add(a.arrival_date,interval a.stay_days-1 day)>=:f and date_add(a.arrival_date,interval a.stay_days-1 day)<:t group by a.job_id",params)) {
+                + "and "+NOT_ENDED+" and a.stay_days between 1 and 3650 and date_add(a.arrival_date,interval a.stay_days-1 day)>=:f and date_add(a.arrival_date,interval a.stay_days-1 day)<:t group by a.job_id",params)) {
             add(byJob.get(KgJdbc.asLong(a.get("jobId"))),"leaving",num(a.get("n")));
         }
         return new ArrayList<Map<String,Object>>(grouped.values());
@@ -155,20 +170,21 @@ public class KgVolunteerDailyService {
 
     /** 每小时补查；单次提醒与幂等键在同一事务，重启/多实例不会重复。 */
     @Scheduled(initialDelayString="${kangaroo.volunteer.remind-initial-ms:60000}",fixedDelayString="${kangaroo.volunteer.remind-delay-ms:3600000}")
-    public void remind() {
+    public void remind() { CityLeadScope.withJobScope(this::scanReminders); }
+    private void scanReminders() {
         try {
             LocalDate day=today();
             List<Map<String,Object>> apps=db.list("select a.app_id from kg_application a join kg_job j on j.job_id=a.job_id where a.del_flag='0' and j.del_flag='0' and j.job_type='volunteer' "
-                    + "and a.status in ("+ACTIVE+") and a.stay_days between 1 and 3650 and date_add(a.arrival_date,interval a.stay_days-1 day) between :d and :e",p("d",day.toString(),"e",day.plusDays(5).toString()));
+                    + "and a.status in ("+ACTIVE+") and "+NOT_ENDED+" and a.stay_days between 1 and 3650 and date_add(a.arrival_date,interval a.stay_days-1 day) between :d and :e",p("d",day.toString(),"e",day.plusDays(5).toString()));
             TransactionTemplate tx=new TransactionTemplate(transactions);
             for(Map<String,Object> a:apps) try { tx.execute(s->{remindOne(KgJdbc.asLong(a.get("appId")),day); return null;}); }
             catch(RuntimeException e) { LOG.warn("换工到期提醒失败 appId={}",a.get("appId"),e); }
         } catch(RuntimeException e) { LOG.warn("读取换工到期提醒失败",e); }
     }
     void remindOne(Long id,LocalDate day) {
-        Map<String,Object> a=db.one("select a.*,coalesce(nullif(j.city,''),s.city) city,s.store_name shop_name from kg_application a join kg_job j on j.job_id=a.job_id "
+        Map<String,Object> a=db.one("select a.*,j.recruit_store_id,coalesce(nullif(j.city,''),s.city) city,s.store_name shop_name from kg_application a join kg_job j on j.job_id=a.job_id "
                 + "join kg_store s on s.store_id=coalesce(j.recruit_store_id,j.store_id) join kg_store p on p.store_id=j.store_id "
-                + "where a.app_id=:id and a.del_flag='0' and a.status in ("+ACTIVE+") and j.del_flag='0' and j.job_type='volunteer' and s.del_flag='0' and s.status='0' and p.del_flag='0' and p.status='0' for update",p("id",id));
+                + "where a.app_id=:id and a.del_flag='0' and a.status in ("+ACTIVE+") and "+NOT_ENDED+" and j.del_flag='0' and j.job_type='volunteer' and s.del_flag='0' and s.status='0' and p.del_flag='0' and p.status='0' for update",p("id",id));
         if(a==null)return;
         LocalDate finish=end(a.get("arrivalDate"),a.get("stayDays"));
         if(finish==null)return;
@@ -176,22 +192,45 @@ public class KgVolunteerDailyService {
         if(left<0 || left>5)return;
         // 漏跑时补最近一档，不在恢复服务时连发两条。
         int stage=left>3?5:3;
-        String town=city(a.get("city")); Set<Long> sent=new HashSet<Long>();
-        List<Map<String,Object>> people=db.list("select g.app_user_id,g.store_id,s.city from kg_staff_grant g join kg_store s on s.store_id=g.store_id join kg_app_user u on u.user_id=g.app_user_id "
+        String town=city(a.get("city"));
+        List<Map<String,Object>> people=db.list("select g.app_user_id,g.store_id,s.city,g.role_code from kg_staff_grant g join kg_store s on s.store_id=g.store_id join kg_app_user u on u.user_id=g.app_user_id "
                 + "where g.status='0' and g.del_flag='0' and g.role_code in ('manager','keeper','staff') and s.status='0' and s.del_flag='0' and u.status='0' and u.del_flag='0' order by g.store_id",p());
         // 本城按城市授权的换工主理人、小院主理人也提醒（点开到这份报名的门店）
-        Long own=KgJdbc.asLong(a.get("storeId"));
+        Long publisher=KgJdbc.asLong(a.get("storeId"));
+        Long reception=KgJdbc.asLong(a.get("recruitStoreId"));
+        Long own=RolePhase.isNew() && reception!=null ? reception : publisher;
         if(cityGrants!=null && own!=null) {
             people=new ArrayList<Map<String,Object>>(people);
-            for(Long uid:cityGrants.holderIds(own,Arrays.asList("manager","keeper","staff"))) people.add(p("appUserId",uid,"storeId",own,"city",a.get("city")));
+            for(Map<String,Object> grant:cityGrants.holders(own)) {
+                Object role=grant.get("roleCode");
+                if(Arrays.asList("manager","keeper","staff").contains(role))
+                    people.add(p("appUserId",grant.get("appUserId"),"storeId",own,"city",a.get("city"),"roleCode",role));
+            }
         }
+        if (RolePhase.isNew() && own != null && people.stream().noneMatch(g -> own.equals(KgJdbc.asLong(g.get("storeId"))) && !"staff".equals(g.get("roleCode")) && !java.util.Objects.equals(g.get("appUserId"),a.get("appUserId")))) {
+            people=new ArrayList<>(people);
+            for(Long uid:support.coveredCityLeads(own))
+                if (!uid.equals(KgJdbc.asLong(a.get("appUserId")))) people.add(0,p("appUserId",uid,"city",a.get("city"),"storeId",own,"roleCode","city_lead"));
+        }
+        // 同一个人可有多家授权店。先收齐再选落点，避免第一家同城店遮住后面的报名门店。
+        Map<Long,Set<Long>> recipientStores=new LinkedHashMap<>();
         for(Map<String,Object> g:people) {
             Long uid=KgJdbc.asLong(g.get("appUserId"));
-            if(!town.equals(city(g.get("city"))) || !sent.add(uid))continue;
+            Long storeId=KgJdbc.asLong(g.get("storeId"));
+            if(uid==null || storeId==null || !Objects.equals(town,city(g.get("city"))) || !StaffPerms.allows(str(g.get("roleCode")),"jobs",StaffPerms.VIEW))continue;
+            if(!specificCity(town) && !storeId.equals(publisher) && !storeId.equals(reception))continue;
+            recipientStores.computeIfAbsent(uid,k->new LinkedHashSet<>()).add(storeId);
+        }
+        for(Map.Entry<Long,Set<Long>> recipient:recipientStores.entrySet()) {
+            Long uid=recipient.getKey();
             String key="volunteer-expiry:"+id+":"+finish+":"+stage+":"+uid;
             if(!db.claimIdem(key,"volunteer_expiry"))continue;
             String content=str(a.get("realName"))+"在「"+str(a.get("shopName"))+"」的合约于 "+finish+" 结束（"+(left==0?"今天":"还有"+left+"天")+"）。请提前沟通续约或正常离开。";
-            support.notifyStaff(uid,MessageCategory.SYSTEM,"换工合约即将到期",content,"volunteer_expiry",id,ROUTE+"?storeId="+g.get("storeId"));
+            Set<Long> stores=recipient.getValue();
+            Long detailStore=detailStoreId(stores,publisher,reception);
+            String route=detailStore==null ? ROUTE+"?storeId="+stores.iterator().next()+"&tab=leaving&focusAppId="+id
+                    : "/pages/staff/applications?appId="+id+"&storeId="+detailStore;
+            support.notifyStaff(uid,MessageCategory.SYSTEM,"换工合约即将到期",content,"volunteer_expiry",id,route);
         }
     }
 }

@@ -12,9 +12,9 @@ import com.ruoyi.common.exception.ServiceException;
 
 /** 原始 DOCX 经运营方确认的正文。每次签署固化字段及岗位快照，不随模板或岗位编辑变化。 */
 public final class VolunteerAgreement {
-    public static final String VERSION = "W20261115.1";
+    public static final String VERSION = "W20261121.1";
     public static final String TITLE = "袋鼠青年旅行·换工旅行三方权利义务协议";
-    public static final String PLATFORM = "深圳市袋鼠星辰投资有限公司";
+    public static final String PLATFORM = "袋鼠全球青年";
     static final String BODY = readBody();
     static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private VolunteerAgreement() {}
@@ -53,10 +53,14 @@ public final class VolunteerAgreement {
         f.put("familyInformed",true);
         if (!Boolean.TRUE.equals(b.get("privacyAgreed"))) throw new ServiceException("请确认本次协议个人信息处理说明",422);
         f.put("privacyAgreed",true);
-        f.put("storeName",required(b,"storeName","店家签约名称",128));
-        f.put("storeAddress",required(b,"storeAddress","店家地址",255));
-        f.put("storeContact",required(b,"storeContact","店家联系人",32));
-        f.put("storePhone",phone(b,"storePhone","店家联系电话"));
+        try {
+            f.put("storeName",required(a,"storeName","店家签约名称",128));
+            f.put("storeAddress",required(a,"storeAddress","店家地址",255));
+            f.put("storeContact",required(a,"storeContact","店家联系人",32));
+            f.put("storePhone",phone(a,"storePhone","店家联系电话"));
+        } catch (ServiceException incomplete) {
+            throw new ServiceException("店家签约资料不完整或有误，请联系店家核对资料后刷新",422);
+        }
         String consistent = s(b.get("consistent"));
         if (!Arrays.asList("yes","no").contains(consistent)) throw new ServiceException("请选择视频沟通所述条件是否与平台展示一致",422);
         f.put("consistent",consistent);

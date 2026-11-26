@@ -59,10 +59,10 @@ class CityGrantStoreAccessTest {
         ReflectionTestUtils.setField(employment,"db",db); ReflectionTestUtils.setField(employment,"cityGrants",cityGrants);
         when(db.count(contains("from kg_app_user u join kg_store s"),anyMap())).thenReturn(1L);
         when(db.list(contains("from kg_staff_grant where app_user_id=:u"),anyMap())).thenReturn(new ArrayList<Map<String,Object>>());
-        when(cityGrants.roleAt(7L,5L)).thenReturn("manager");
+        when(cityGrants.recruitmentRoleAt(7L,5L)).thenReturn("manager");
         assertEquals(Boolean.TRUE,ReflectionTestUtils.invokeMethod(employment,"allowedNow",7L,5L,StaffPerms.VIEW));
         // 不同城、或这家店有门店授权 / 撤销记录（以门店授权为准）：roleAt 为空
-        when(cityGrants.roleAt(7L,5L)).thenReturn(null);
+        when(cityGrants.recruitmentRoleAt(7L,5L)).thenReturn(null);
         assertEquals(Boolean.FALSE,ReflectionTestUtils.invokeMethod(employment,"allowedNow",7L,5L,StaffPerms.VIEW));
     }
 }

@@ -71,8 +71,8 @@ class KgPostLinkTest
     @Test
     void linkTypesFitTheOldRefColumns()
     {
-        assertEquals(Arrays.asList("stay", "store", "job", "activity"), new java.util.ArrayList<>(KgPostService.LINK_LABEL.keySet()));
-        assertEquals(Arrays.asList("小院", "门店", "岗位", "活动"), new java.util.ArrayList<>(KgPostService.LINK_LABEL.values()));
+        assertEquals(Arrays.asList("stay", "store", "job", "activity", "post"), new java.util.ArrayList<>(KgPostService.LINK_LABEL.keySet()));
+        assertEquals(Arrays.asList("小院", "门店", "岗位", "活动", "帖子"), new java.util.ArrayList<>(KgPostService.LINK_LABEL.values()));
         for (String t : KgPostService.LINK_LABEL.keySet())
         {
             assertTrue(t.length() <= 16, "kg_post.ref_type 是 varchar(16)，不用加列：" + t);
@@ -210,7 +210,7 @@ class KgPostLinkTest
         verify(db, times(1)).list(startsWith(KgPostService.LINK_STAY_SQL), anyMap());
         verify(db).list(eq(KgPostService.LINK_STAY_SQL + "s.stay_id in (:ids) and " + KgStayBrowseService.ONLINE), eq(p("ids", Collections.singletonList(3L))));
         verify(db).list(eq(KgPostService.LINK_ACT_SQL + "a.activity_id in (:ids) and " + KgPostService.ACT_SHOWN), eq(p("ids", Collections.singletonList(8L))));
-        assertTrue(KgPostService.ACT_SHOWN.contains("'ended'"), "结束的活动详情还看得到，关联照常显示");
+        assertFalse(KgPostService.ACT_SHOWN.contains("'ended'"), "公共关联只显示未结束的活动");
         verify(db, never()).list(startsWith(KgPostService.LINK_STORE_SQL), anyMap());
         verify(db, never()).list(startsWith("select a.app_id, a.job_id"), anyMap());
     }
@@ -238,7 +238,7 @@ class KgPostLinkTest
         Map<String, Object> d = service.detail(5L, null);
         Map<String, Object> link = (Map<String, Object>) d.get("link");
         assertEquals("前台换宿", link.get("title"));
-        assertEquals("换宿旅行", link.get("label"));
+        assertEquals("换工旅行", link.get("label"));
     }
 
     // ---------------------------------------------------------------- 关联选择页的搜索
@@ -295,7 +295,7 @@ class KgPostLinkTest
     @Test
     void unknownSearchTypeIsRejected()
     {
-        for (String t : new String[] { null, "", "post", "stay" })
+        for (String t : new String[] { null, "", "unknown", "stay" })
         {
             ServiceException e = assertThrows(ServiceException.class, () -> service.linkables(t, null, null, 1));
             assertEquals(422, e.getCode());

@@ -54,6 +54,10 @@ public class KgInterviewSlot extends BaseEntity
     /** 门店名称（关联查询字段，非本表列） */
     @Excel(name = "门店名称")
     private String storeName;
+    private Integer capacity;
+
+    public Integer getCapacity() { return capacity; }
+    public void setCapacity(Integer capacity) { this.capacity = capacity; }
 
     public void setSlotId(Long slotId)
     {

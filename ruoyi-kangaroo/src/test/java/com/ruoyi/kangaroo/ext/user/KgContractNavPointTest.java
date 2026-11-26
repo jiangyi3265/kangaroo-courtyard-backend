@@ -76,6 +76,28 @@ class KgContractNavPointTest
     }
 
     @Test
+    void signedTripartiteKeepsRevisionHistoryAfterTemplateUpdate()
+    {
+        Map<String,Object> sign = p("version","W20261115.1","agreementNo","KG-W-12-2","contentHash","signed-hash","contentSnapshot","原签署正文");
+        when(db.one(startsWith("select a.*, j.title"),anyMap())).thenReturn(p("appId",12L,"jobType","volunteer","status","contract_signed"));
+        when(db.one(contains("from kg_contract_sign"),anyMap())).thenReturn(sign);
+        KgVolunteerContractService contracts = mock(KgVolunteerContractService.class);
+        ReflectionTestUtils.setField(service,"volunteerContracts",contracts);
+        Map<String,Object> history = p("record",p("agreementNo","KG-W-12-2","contentMasked","原签署正文"),
+                "history", java.util.Arrays.asList(p("revision",2),p("revision",1)));
+        when(contracts.view(7L,12L)).thenReturn(history);
+        Map<String,Object> page = service.contract(7L,12L);
+        assertEquals(history,page.get("tripartite"),"旧三方签署记录也要返回历次确认入口");
+        assertEquals(sign.get("version"),history.get("version"));
+        assertEquals(sign.get("contentSnapshot"),history.get("body"));
+        assertEquals(sign.get("version"),page.get("version"));
+        assertEquals(sign.get("contentHash"),page.get("hash"));
+        assertTrue(page.get("terms").toString().contains("原签署正文"));
+        sign.put("agreementNo",null);
+        assertFalse(service.contract(7L,12L).containsKey("tripartite"),"旧普通责任书继续按普通责任书回看");
+    }
+
+    @Test
     void contractReadsJobCoordinatesAndHidesLocationBeforeHire()
     {
         KgCityService cities = mock(KgCityService.class);

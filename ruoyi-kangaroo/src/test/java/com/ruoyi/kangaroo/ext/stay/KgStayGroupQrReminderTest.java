@@ -148,4 +148,15 @@ class KgStayGroupQrReminderTest
         when(db.list(anyString(), anyMap())).thenThrow(new RuntimeException("db down"));
         assertDoesNotThrow(() -> reminder.daily());
     }
+
+    @Test void missingKeeperRoutesToTheSpecificStay() {
+        com.ruoyi.kangaroo.ext.staff.RolePhase.set("new");
+        try {
+            stays(stay(6L,"测试小院",102L,D));
+            when(support.coveredCityLeads(102L)).thenReturn(Arrays.asList(888L));
+            assertEquals(1,reminder.run(D));
+            verify(support).notifyStaff(eq(888L),anyString(),anyString(),anyString(),eq("stay_group_qr"),eq(6L),
+                    eq("/pages/staff/rooms?storeId=102&stayId=6&action=groupQr"));
+        } finally { com.ruoyi.kangaroo.ext.staff.RolePhase.set("legacy"); }
+    }
 }

@@ -52,7 +52,7 @@ public class KgHomeService
 
     static String typeLabel(String t)
     {
-        return "volunteer".equals(t) ? "换工换宿" : ("parttime".equals(t) ? "兼职" : ("fulltime".equals(t) ? "全职" : "在线"));
+        return "volunteer".equals(t) ? "换工" : ("parttime".equals(t) ? "兼职" : ("fulltime".equals(t) ? "全职" : "在线"));
     }
 
     static String salary(Map<String, Object> j)

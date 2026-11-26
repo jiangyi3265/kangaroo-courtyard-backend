@@ -27,7 +27,7 @@ public class CommunityFeatureInterceptor implements HandlerInterceptor {
         recruitmentBlocked |= AppStaffExtController.class.isAssignableFrom(type) && Arrays.asList("talentTags","talentSearch","talentJobs","talent","mark","invite","onlineCreate").contains(name);
         recruitmentBlocked |= AppMerchantController.class.isAssignableFrom(type) && "apply".equals(name);
         recruitmentBlocked |= AppStaffMerchantRequestController.class.isAssignableFrom(type) && Arrays.asList("intakeSubmit","intakeForward","merchantSubmit","merchantResubmit","dispatchedPublish","servicePublish").contains(name);
-        recruitmentBlocked |= AppWorkbenchController.class.isAssignableFrom(type) && Arrays.asList("forward","forwardStores","sharedResume","resumePoster").contains(name);
+        recruitmentBlocked |= AppWorkbenchController.class.isAssignableFrom(type) && Arrays.asList("forward","forwardStores","sharedResume","resumePoster","notifyRecruitManager").contains(name);
         if(recruitmentBlocked) { response.setHeader("Cache-Control","no-store");community.requireRecruitment(); }
         // Preserve historical order, cancellation/refund, payment callbacks and staff handlers.
         boolean stayBlocked=AppStayController.class.isAssignableFrom(type)

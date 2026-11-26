@@ -274,6 +274,12 @@ public class KgChatService implements KgReportHandler
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> openStore(Long me, Long appId)
     {
+        return openStore(me, appId, false);
+    }
+
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public Map<String, Object> openStore(Long me, Long appId, boolean volunteerContact)
+    {
         Map<String, Object> app = db.one("select a.app_id, a.app_user_id, a.store_id, j.title, j.job_type, s.store_name from kg_application a join kg_job j on j.job_id = a.job_id "
                 + "join kg_store s on s.store_id = a.store_id where a.app_id = :a and a.del_flag = '0'", p("a", appId));
         if (app == null)
@@ -296,14 +302,24 @@ public class KgChatService implements KgReportHandler
         reception.lockStore(storeId);
         boolean online = "online".equals(str(app.get("jobType")));
         // 门店这一侧：接待名单 + 发布过这位接单人所接线上任务的专员（2026-10-16：专员即使不在接待名单里，也能从「联系接单人」进来）
-        List<Long> staff = seats(storeId, online, applicant);
-        if (!me.equals(applicant) && (staff == null || !staff.contains(me)) && reception.steppingIn(me, storeId))
+        Long lead = null;
+        String contactTitle = null;
+        if (volunteerContact) {
+            if (!"volunteer".equals(str(app.get("jobType")))) throw new ServiceException("该报名没有换工联系人",422);
+            Map<String,Object> job = db.one("select job_id from kg_application where app_id=:a and del_flag='0'",p("a",appId));
+            Map<String,Object> contact = job == null ? null : reception.volunteerContactRow(storeId,KgJdbc.asLong(job.get("jobId")),applicant);
+            lead = contact == null ? null : KgJdbc.asLong(contact.get("appUserId"));
+            if (lead != null) contactTitle=volunteerTitle(contact);
+            if (lead == null || lead.equals(applicant)) throw new ServiceException("当前城市暂无可联系的换工主理人",409);
+        }
+        List<Long> staff = volunteerContact ? java.util.Collections.singletonList(lead) : seats(storeId, online, applicant);
+        if (!volunteerContact && !me.equals(applicant) && (staff == null || !staff.contains(me)) && reception.steppingIn(me, storeId))
         {
             staff = staff == null ? new ArrayList<Long>() : new ArrayList<Long>(staff);
             staff.add(me);
         }
         if (!me.equals(applicant) && (staff == null || !staff.contains(me))) throw new ServiceException("无权联系这份报名", 403);
-        String key = online ? "o" + storeId + "-u" + applicant : "offline:" + storeId + ":u" + applicant;
+        String key = volunteerContact ? "vc:"+appId+":"+lead+":u"+applicant : online ? "o" + storeId + "-u" + applicant : "offline:" + storeId + ":u" + applicant;
         Map<String, Object> c = db.one("select conv_id from kg_chat_conv where pair_key = :k", p("k", key));
         long convId;
         if (c == null)
@@ -312,9 +328,9 @@ public class KgChatService implements KgReportHandler
             row.put("conv_type", "store");
             row.put("pair_key", key);
             row.put("store_id", storeId);
-            row.put("source", online ? "online_task" : "progress");
+            row.put("source", volunteerContact ? "volunteer_lead" : online ? "online_task" : "progress");
             row.put("source_id", appId);
-            row.put("title", StaffSupport.cut(str(app.get("storeName")), 64));
+            row.put("title", volunteerContact ? contactTitle : StaffSupport.cut(str(app.get("storeName")),64));
             row.put("status", "active");
             row.put("create_time", new Date());
             convId = db.insert("kg_chat_conv", row);
@@ -322,7 +338,7 @@ public class KgChatService implements KgReportHandler
         else
         {
             convId = num(c.get("convId"));
-            db.update("update kg_chat_conv set source_id = :i where conv_id = :c", p("i", appId, "c", convId));
+            db.update("update kg_chat_conv set source_id = :i, title=coalesce(:title,title) where conv_id = :c", p("i", appId, "title",com.ruoyi.kangaroo.ext.staff.RolePhase.isNew()?contactTitle:null,"c", convId));
         }
         upsertMember(convId, applicant, "member");
         if (staff != null)
@@ -336,6 +352,12 @@ public class KgChatService implements KgReportHandler
             }
         }
         return conversation(me, convId);
+    }
+
+    static String volunteerTitle(Map<String,Object> contact) {
+        String role="city_lead".equals(contact.get("roleCode")) ? "城市负责人" : "换工主理人";
+        String name=str(contact.get("nickname"));
+        return StaffSupport.cut(role+" · "+(name.isEmpty() ? "用户"+contact.get("appUserId") : name),64);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -382,6 +404,7 @@ public class KgChatService implements KgReportHandler
     /** 一段门店会话的席位（见上）；历史混合会话（s 开头的老 pair）照旧只认接待名单 */
     private List<Long> seats(Map<String, Object> c)
     {
+        if (KgChatReception.volunteerChat(c)) return reception.volunteerSeat(c);
         boolean online = reception.isOnline(c);
         Long applicant = null;
         if (online && !KgChatReception.legacy(c))
@@ -423,7 +446,7 @@ public class KgChatService implements KgReportHandler
 
     private Map<String, Object> requireMemberSeat(Long me, long convId, boolean persist)
     {
-        Map<String,Object> scope = db.one("select conv_id,conv_type,pair_key,source,store_id from kg_chat_conv where conv_id=:c",p("c",convId));
+        Map<String,Object> scope = db.one("select conv_id,conv_type,pair_key,source,store_id,source_id from kg_chat_conv where conv_id=:c",p("c",convId));
         if(scope!=null && "group".equals(scope.get("convType"))) KgCommunityFeature.requireGroupChat(db);
         if (scope != null && "private".equals(scope.get("convType"))) KgCommunityFeature.requirePrivateChat(db);
         if(scope!=null && "store".equals(scope.get("convType")))reception.requireStoreIdentity(me,scope);
@@ -480,7 +503,7 @@ public class KgChatService implements KgReportHandler
             return false;
         }
         List<Long> staff = "store".equals(str(c.get("convType"))) ? seats(c) : reception.staff(storeId, false);
-        return (staff == null || !staff.contains(uid)) && !reception.steppingIn(uid, storeId);
+        return (staff == null || !staff.contains(uid)) && (KgChatReception.volunteerChat(c) || !reception.steppingIn(uid, storeId));
     }
 
     private Map<String, Object> userBrief(Long uid)
@@ -565,6 +588,7 @@ public class KgChatService implements KgReportHandler
      */
     private String receptionNotice(Long me, Map<String, Object> c, Map<String, Object> mem, List<Long> staff, boolean online, Long specialist)
     {
+        if (KgChatReception.volunteerChat(c)) return staff.isEmpty() ? "联系人已变更，请回到报名页联系当前主理人。" : "这是报名人与本城换工主理人的单独沟通。";
         String who = online ? "接单人" : "报名人";
         if (!"store".equals(str(mem.get("role"))))
         {
@@ -871,13 +895,20 @@ public class KgChatService implements KgReportHandler
             // A page is limited to 50 rows. Clearing the merged reminder is only
             // safe when no visible other-user message remains beyond the actual
             // (monotonic) member watermark, including visible recalled messages.
-            if (db.count("select count(*) from kg_chat_msg m where m.conv_id = :c and m.msg_id > :l and m.sender_id <> :u "
+            long remaining = db.count("select count(*) from kg_chat_msg m where m.conv_id = :c and m.msg_id > :l and m.sender_id <> :u "
                     + "and m.status in ('visible','recalled') and not exists (select 1 from kg_user_block b "
                     + "where (b.user_id = :u and b.blocked_id = m.sender_id) or (b.user_id = m.sender_id and b.blocked_id = :u))",
-                    p("c", convId, "u", me, "l", read)) == 0)
+                    p("c", convId, "u", me, "l", read));
+            if (remaining == 0)
             {
                 db.update("update kg_message set read_flag = '1', read_time = now() where recipient_id = :u and biz_type = 'chat_conv' and biz_id = :c and read_flag = '0'",
                         p("u", me, "c", convId));
+            }
+            else
+            {
+                db.update("update kg_message set inbox_unread=least(coalesce(inbox_unread,1),:n) "
+                        + "where recipient_id=:u and biz_type='chat_conv' and biz_id=:c and read_flag='0'",
+                        p("u", me, "c", convId, "n", remaining));
             }
         }
         Map<String, Object> res = new LinkedHashMap<String, Object>();
@@ -1036,6 +1067,7 @@ public class KgChatService implements KgReportHandler
         {
             throw new ServiceException("今天发的文件已经很多了，请明天再发，或把网盘链接发在消息里", 429);
         }
+        if (KgChatReception.volunteerChat(c) && seats(c).isEmpty()) throw new ServiceException("联系人已变更，请从报名页重新联系",409);
         if (image == null) guard.check(text);
         // A newly selected receiver may never have opened this existing online
         // conversation. The store and conversation locks are already held;
@@ -1073,12 +1105,13 @@ public class KgChatService implements KgReportHandler
             String seat = str(r.get("role"));
             boolean staffSide = "store".equals(type) && "store".equals(seat);
             // 标题按收件人这一侧：员工看到「报名人昵称 · 岗位」，报名人看到门店名，私信是对方昵称，群聊是群名
-            String title = staffSide ? staffTitle : "private".equals(type) ? senderName : str(c.get("title"));
+            String title = staffSide && KgChatReception.volunteerChat(c) ? "换工报名联系" : staffSide ? staffTitle : "private".equals(type) ? senderName : str(c.get("title"));
             // 正文：群聊写发言人；员工这一侧看到同事发的写「同事昵称（接待）：」，报名人发的直接是正文。
             // 不再在前面写「（N 条新消息）」：红点 / 角标已经说明有新消息；那个数只在进会话后才归零，
             // 「全部已读」以后再来消息会把已经清掉的也算进去，而且读掉后列表不刷新还一直显示着
             String who = "group".equals(type) ? senderName + "：" : staffSide && "store".equals(role) ? senderName + "（接待）：" : "";
-            upsertConvNotice(uid, c, seat, title, who + StaffSupport.cut(oneLine(preview), 80), true);
+            String notice = KgChatReception.volunteerChat(c) && staffSide ? "报名人发来一条消息，点击查看。" : who + StaffSupport.cut(oneLine(preview), 80);
+            upsertConvNotice(uid, c, seat, title, notice, true);
         }
         // 发消息的人自己也留一行（已读）：门店员工「联系接单人 / 报名人」发出后，员工身份「消息 › 私信」里马上有这段会话，点开能接着聊
         String mySeat = str(mem.get("role"));
@@ -1304,11 +1337,12 @@ public class KgChatService implements KgReportHandler
         String readTime = unread ? "null" : "now()";
         Map<String, Object> v = p("t", StaffSupport.cut(title, 64), "b", StaffSupport.cut(body, 500), "u", uid, "m", mode, "c", convId,
                 "f", unread ? "0" : "1", "cat", category, "r", "/pages/community/chat?convId=" + convId);
-        if (db.update("update kg_message set title = :t, content = :b, create_time = now(), read_flag = :f, read_time = " + readTime
+        if (db.update("update kg_message set title = :t, content = :b, create_time = now(), "
+                + "inbox_unread = case when :f='1' then 0 when read_flag='1' then 1 else coalesce(inbox_unread,1)+1 end, read_flag = :f, read_time = " + readTime
                 + " where recipient_id = :u and mode = :m and biz_type = 'chat_conv' and biz_id = :c and del_flag = '0' order by msg_id desc limit 1", v) == 0)
         {
-            db.update("insert into kg_message (recipient_id, mode, category, title, content, biz_type, biz_id, route, read_flag, read_time, del_flag, create_time) "
-                    + "values (:u, :m, :cat, :t, :b, 'chat_conv', :c, :r, :f, " + readTime + ", '0', now())", v);
+            db.update("insert into kg_message (recipient_id, mode, category, title, content, biz_type, biz_id, route, read_flag, inbox_unread, read_time, del_flag, create_time) "
+                    + "values (:u, :m, :cat, :t, :b, 'chat_conv', :c, :r, :f, if(:f='1',0,1), " + readTime + ", '0', now())", v);
         }
         if(unread&&subscribeOutbox!=null) {
             String pref="staff".equals(mode)?"staff:community":"community";

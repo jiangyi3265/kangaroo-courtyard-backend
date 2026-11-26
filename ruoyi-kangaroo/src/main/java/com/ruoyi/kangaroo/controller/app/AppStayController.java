@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.*;
 
 import com.ruoyi.common.core.domain.AjaxResult;
 import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.pay.KgPayService;
 import com.ruoyi.kangaroo.ext.stay.KgStayBrowseService;
 import com.ruoyi.kangaroo.ext.stay.KgStayOrderService;
 import com.ruoyi.kangaroo.ext.stay.KgStayVlogService;
@@ -26,6 +27,7 @@ import com.ruoyi.kangaroo.security.AppUserContext;
 public class AppStayController
 {
     @Autowired private com.ruoyi.kangaroo.ext.user.KgMemberWallet memberWallet;
+    @Autowired private KgPayService pay;
     @Autowired
     private KgStayBrowseService browse;
 
@@ -97,9 +99,11 @@ public class AppStayController
 
     @AppAuth(required = false)
     @GetMapping("/{stayId}")
-    public AjaxResult detail(@PathVariable Long stayId)
+    public AjaxResult detail(@PathVariable("stayId") Long stayId)
     {
-        return AjaxResult.success(browse.detail(stayId, uid()));
+        Map<String, Object> detail = browse.detail(stayId, uid());
+        detail.put("onlinePaymentAvailable", pay.acceptsStorePayment(KgJdbc.asLong(detail.get("storeId"))));
+        return AjaxResult.success(detail);
     }
 
     @AppAuth(required = false)
@@ -247,7 +251,10 @@ public class AppStayController
         {
             limiter.check("stay-quote", String.valueOf(me), 60, 60, "操作太频繁，请稍后再试");
         }
-        return AjaxResult.success(memberWallet.quote(me,body));
+        Map<String, Object> quote = memberWallet.quote(me,body);
+        Map<?, ?> stay = (Map<?, ?>) quote.get("stay");
+        quote.put("onlinePaymentAvailable", pay.acceptsStorePayment(KgJdbc.asLong(stay.get("storeId"))));
+        return AjaxResult.success(quote);
     }
 
     @AppAuth

@@ -146,7 +146,7 @@ public class KgInviteService
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("code", code);
         out.put("sharePath", "/pages/home/index?inviter=" + code);
-        out.put("shareTitle", "我在袋鼠全球青年做换工换宿，一起来吧");
+        out.put("shareTitle", "我在袋鼠全球青年做换工，一起来吧");
         out.put("reward", reward);
         out.put("rule", reward > 0 ? "邀请的朋友完成第一次换工或线上任务后，你得 " + reward + " 积分"
                 : "邀请奖励暂时停发，朋友照样可以用你的邀请码加入");

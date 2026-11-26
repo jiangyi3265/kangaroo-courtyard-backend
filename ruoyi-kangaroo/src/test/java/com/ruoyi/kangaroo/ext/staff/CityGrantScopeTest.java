@@ -37,6 +37,21 @@ class CityGrantScopeTest {
             }
         }
     }
+    @Test void independentHostCanContinueRecruitmentAtOtherStoresWithoutOverwritingLocalAssignments() {
+        StaffGrantView manager=city("manager"); manager.setStoreId(1L);
+        StaffGrantView merchant=city("merchant"); merchant.setStoreId(2L);
+        List<StaffGrantView> rows=new ArrayList<>(Arrays.asList(manager,merchant));
+        scope.expandRecruitment(7L,rows);
+        assertEquals(2,rows.size(),"只有派单授权不能成为跨门店主理人");
+        when(db.count(contains("coalesce(g.granted_by,'')"),anyMap())).thenReturn(1L);
+        when(db.list(contains("and not exists(select 1 from kg_staff_grant"),anyMap())).thenReturn(Arrays.asList(store(2L,"大连"),store(3L,"平潭")));
+        scope.expandRecruitment(7L,rows);
+        assertEquals(3,rows.size());
+        assertEquals("merchant",rows.get(1).getRoleCode());
+        assertEquals(3L,rows.get(2).getStoreId());
+        assertEquals(true,rows.get(2).getSharedRecruitment());
+        assertEquals("manager",rows.get(2).getRoleCode());
+    }
     @Test void merchantDoesNotAcquireOtherMerchantsStores() {
         List<StaffGrantView> rows = new ArrayList<>(Arrays.asList(city("merchant")));
         scope.expand(7L,rows); assertEquals(1,rows.size()); verifyNoInteractions(db);

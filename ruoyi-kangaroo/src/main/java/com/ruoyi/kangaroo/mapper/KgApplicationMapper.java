@@ -19,6 +19,10 @@ public interface KgApplicationMapper
      */
     List<KgApplication> selectAppUserApplications(@Param("appUserId") Long appUserId, @Param("status") String status);
 
+    Long lockApplicant(@Param("uid") Long uid);
+    Long activePosition(@Param("uid") Long uid, @Param("except") Long except);
+    List<Long> pendingPositions(@Param("uid") Long uid, @Param("except") Long except);
+
     int insertKgApplication(KgApplication kgApplication);
 
     int updateKgApplication(KgApplication kgApplication);

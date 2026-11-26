@@ -59,6 +59,46 @@ public class CityGrantScope {
         }
     }
 
+    /** 换工主理人可切换到其他门店接续招聘。显式撤销、已有角色和城市负责人权限优先。 */
+    public void expandRecruitment(Long uid, List<StaffGrantView> views) {
+        if (!RolePhase.isNew() || views.stream().noneMatch(g -> StaffRole.MANAGER.equals(g.getRoleCode()))) return;
+        // 派单为了处理某家店而补的授权不能单独取得跨店身份。
+        if (!isRecruitmentManager(uid)) return;
+        Set<Long> assigned = new HashSet<>();
+        for (StaffGrantView v : views) assigned.add(v.getStoreId());
+        for (Map<String,Object> store : db.list("select s.store_id,s.store_name,s.city from kg_store s where s.status='0' and s.del_flag='0'"
+                + " and not exists(select 1 from kg_staff_grant g where g.app_user_id=:u and g.store_id=s.store_id) order by s.store_id", KgJdbc.p("u",uid))) {
+            Long id = KgJdbc.asLong(store.get("storeId"));
+            if (id == null || !assigned.add(id)) continue;
+            StaffGrantView view = new StaffGrantView();
+            view.setStoreId(id);
+            view.setStoreName(StaffSupport.str(store.get("storeName")));
+            view.setCity(StaffSupport.str(store.get("city")));
+            view.setRoleCode(StaffRole.MANAGER);
+            view.setRoleName(StaffRole.label(StaffRole.MANAGER));
+            view.setActive(true);
+            view.setSharedRecruitment(true);
+            views.add(view);
+        }
+    }
+
+    private boolean isRecruitmentManager(Long uid) {
+        return db.count("select count(*) from kg_staff_grant g left join kg_store s on s.store_id=g.store_id"
+                + " left join kg_city c on c.city_id=g.city_id join kg_app_user u on u.user_id=g.app_user_id"
+                + " where g.app_user_id=:u and g.role_code='manager' and g.status='0' and g.del_flag='0'"
+                + " and coalesce(g.granted_by,'')<>:auto and u.status='0' and u.del_flag='0'"
+                + " and ((s.status='0' and s.del_flag='0') or (g.store_id is null and c.status='0'))",
+                KgJdbc.p("u",uid,"auto",KgMerchantRequestService.GRANTED_BY)) > 0;
+    }
+
+    public String recruitmentRoleAt(Long uid, Long storeId) {
+        String local = roleAt(uid,storeId);
+        if (local != null || uid == null || storeId == null || !RolePhase.isNew()) return local;
+        if (isRecruitmentManager(uid) && db.count("select count(*) from kg_store s where s.store_id=:s and s.status='0' and s.del_flag='0'"
+                + " and not exists(select 1 from kg_staff_grant g where g.app_user_id=:u and g.store_id=s.store_id)", KgJdbc.p("u",uid,"s",storeId)) > 0) return StaffRole.MANAGER;
+        return null;
+    }
+
     /**
      * 「还有员工身份」：和登录下发的授权同一口径（KgStaffGrantMapper.selectActiveGrantsWithStore）。
      * 门店授权看门店正常；城市授权（store_id 为空）看城市没停用，本城还没门店也算。参数 :u
@@ -118,6 +158,24 @@ public class CityGrantScope {
             String role = StaffSupport.str(g.get("roleCode"));
             if (uid == null || !StaffRole.exists(role) || !RolePhase.usable(role) || !scope.equals(town(g.get("city"))) || !seen.add(uid)) continue;
             out.add(g);
+        }
+        return out;
+    }
+
+    /** 未绑定门店的商家需求。收件链接使用该城市授权实际覆盖的第一家门店。 */
+    public List<Map<String,Object>> holdersInTown(String city) {
+        List<Map<String,Object>> out=new ArrayList<>();
+        if (city.isEmpty()) return out;
+        for (Map<String,Object> grant : db.list(ACTIVE_CITY+" order by g.grant_id",KgJdbc.p())) {
+            if (!city.equals(town(grant.get("city")))) continue;
+            Long uid=KgJdbc.asLong(grant.get("appUserId"));
+            for (StaffGrantView store:stores(uid).values()) {
+                if (!city.equals(town(store.getCity())) || !store.getRoleCode().equals(grant.get("roleCode"))) continue;
+                Map<String,Object> recipient=new LinkedHashMap<>(grant);
+                recipient.put("storeId",store.getStoreId());
+                out.add(recipient);
+                break;
+            }
         }
         return out;
     }

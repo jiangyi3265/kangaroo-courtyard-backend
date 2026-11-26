@@ -44,6 +44,7 @@ class KgEmploymentDatabaseTest {
                 + "set a.volunteer_done_time=null,a.onboard_time=:t,j.job_type='fulltime' where a.app_id=:a",p("a",application,"t",onboarded));
         fixture.grant(4L,1L,"manager");
         fixture.grant(5L,3L,"manager");
+        db.update("update kg_staff_grant set role_code='manager' where app_user_id=2 and store_id=2",p());
         IKgStaffGrantService grants = mock(IKgStaffGrantService.class);
         when(grants.loadActiveGrantViews(anyLong())).thenAnswer(invocation -> {
             List<StaffGrantView> result = new ArrayList<>();
@@ -58,6 +59,7 @@ class KgEmploymentDatabaseTest {
         });
         employment = new KgEmploymentService();
         field(employment,"db",db);
+        field(employment,"applications",mock(com.ruoyi.kangaroo.service.IKgApplicationService.class));
         field(employment,"grants",grants);
     }
 
@@ -104,6 +106,23 @@ class KgEmploymentDatabaseTest {
         assertThrows(ServiceException.class,()->employment.detail(actor(5),application));
         db.update("update kg_staff_grant set status='1' where app_user_id=2",p());
         assertThrows(ServiceException.class,()->save(2,body(Governance.now().minusDays(1),null)),"即时失效授权不能继续操作");
+    }
+
+    @Test void merchantUsesNegotiatedDepartureEvenWhenRosterCanBeRead() {
+        db.update("update kg_staff_grant set role_code='merchant' where app_user_id=2 and store_id=2",p());
+        assertEquals(Boolean.FALSE,employment.detail(actor(2),application).get("canManage"));
+        assertEquals(403,assertThrows(ServiceException.class,()->save(2,body(Governance.now().minusDays(1),null))).getCode());
+        assertEquals(0,db.count("select count(*) from kg_application_log where app_id=:a",p("a",application)));
+    }
+
+    @Test void grantChangedToMerchantWhileFormIsOpenCannotRecordDirectDeparture() {
+        IKgStaffGrantService grants = (IKgStaffGrantService)ReflectionTestUtils.getField(employment,"grants");
+        List<StaffGrantView> previousRoles = grants.loadActiveGrantViews(2L);
+        when(grants.loadActiveGrantViews(2L)).thenReturn(previousRoles);
+        db.update("update kg_staff_grant set role_code='merchant' where app_user_id=2 and store_id=2",p());
+        ServiceException error = assertThrows(ServiceException.class,()->save(2,body(Governance.now().minusDays(1),null)));
+        assertEquals(403,error.getCode());
+        assertNull(db.one("select offboard_time from kg_application where app_id=:a",p("a",application)).get("offboardTime"));
     }
 
     @Test void selfServiceAndUnconfirmedOrCompletedEmploymentCannotBecomeActive() {

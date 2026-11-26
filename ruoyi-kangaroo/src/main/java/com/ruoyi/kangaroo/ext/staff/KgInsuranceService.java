@@ -30,6 +30,12 @@ import com.ruoyi.kangaroo.util.MaskUtils;
 @Service
 public class KgInsuranceService
 {
+    @Autowired private CityLeadScope cityLeads;
+
+    boolean cityRegistrar(Long uid, Long store) {
+        return RolePhase.isNew() && cityLeads != null && cityLeads.covers(uid,store);
+    }
+
     /** 可以投保的报名状态：商家已确认录用之后 */
     private static final String INSURABLE = "'" + ApplicationStatus.STORE_CONFIRMED + "','" + ApplicationStatus.CONTRACT_SIGNED
             + "','" + ApplicationStatus.ONBOARDED + "'";
@@ -145,12 +151,19 @@ public class KgInsuranceService
      */
     public Map<String, Object> toBuy(StaffSupport.Ctx c)
     {
+        return toBuy(c,null);
+    }
+
+    Map<String,Object> toBuy(StaffSupport.Ctx c, Long appId)
+    {
         List<Map<String, Object>> rows = db.list("select a.app_id, a.real_name, a.arrival_date, a.status, j.title job_title, "
                 + "s.store_name, u.avatar, " + LAST_END + " last_end, datediff(coalesce(" + LAST_END + ", a.arrival_date), curdate()) days_left "
                 + "from kg_application a left join kg_job j on j.job_id = a.job_id left join kg_store s on s.store_id = coalesce(j.recruit_store_id,a.store_id) "
                 + "left join kg_app_user u on u.user_id = a.app_user_id "
                 + "where coalesce(j.recruit_store_id,a.store_id) = :s and a.del_flag = '0' and j.job_type<>'online' and a.status in (" + INSURABLE + ") "
-                + "and " + NEEDS_COVER + " order by days_left, a.app_id limit 100", p("s", c.storeId));
+                + (appId == null ? "" : "and a.app_id=:app and a.app_user_id<>:buyer ")
+                + "and " + NEEDS_COVER + " order by days_left, a.app_id limit 100",
+                appId == null ? p("s", c.storeId) : p("s", c.storeId, "app", appId, "buyer", c.uid()));
         int within7 = 0;
         int overdue = 0;
         for (Map<String, Object> r : rows)
@@ -232,6 +245,7 @@ public class KgInsuranceService
                 + where + " order by " + ("start".equals(sort) ? "x.start_date desc, " : "") + "x.apply_id desc limit 100", ps);
         for (Map<String, Object> r : rows)
         {
+            if (RolePhase.isNew()) r.put("registrationViaFinance",true);
             com.ruoyi.kangaroo.util.InsuranceState.decorate(r);
             String coverage = str(r.get("coverageStatus"));
             String timeLabel;
@@ -319,7 +333,8 @@ public class KgInsuranceService
         out.put("candidate", cand);
         out.put("plans", plans());
         Map<String, Object> last = db.one("select x.*, p.plan_name from kg_insurance_apply x left join kg_insurance_plan p on p.plan_id = x.plan_id "
-                + "where x.app_id = :a and x.del_flag = '0' order by x.apply_id desc limit 1", p("a", appId));
+                + "where x.app_id = :a and x.store_id=:s and x.del_flag = '0' order by exists(select 1 from kg_insurance_refund r "
+                + "where r.apply_id=x.apply_id and r.status='pending') desc,x.apply_id desc limit 1", p("a", appId,"s",c.storeId));
         Date lastEnd = lastEnd(appId, false);
         if (last != null)
         {
@@ -343,6 +358,23 @@ public class KgInsuranceService
         out.put("defaultStart", StaffSupport.fmt(start, "yyyy-MM-dd"));
         out.put("lastEndDate", lastEnd == null ? null : StaffSupport.fmt(lastEnd, "yyyy-MM-dd"));
         return out;
+    }
+
+    /** Older clients have no selected-role header. Show only a policy belonging to an actual authorized store. */
+    public Map<String,Object> historicalForStaff(Long appId)
+    {
+        java.util.Set<Long> stores = new java.util.LinkedHashSet<>();
+        for (com.ruoyi.kangaroo.security.StaffGrantView grant : com.ruoyi.kangaroo.security.AppUserContext.require().getStaffGrants()) {
+            if (Boolean.TRUE.equals(grant.getActive()) && grant.getStoreId() != null && !Boolean.TRUE.equals(grant.getSharedRecruitment())
+                    && Arrays.asList(StaffRole.MERCHANT,StaffRole.MANAGER,StaffRole.CITY_LEAD).contains(grant.getRoleCode())) stores.add(grant.getStoreId());
+        }
+        Map<String,Object> policy = stores.isEmpty() ? null : db.one("select x.*,p.plan_name from kg_insurance_apply x left join kg_insurance_plan p on p.plan_id=x.plan_id "
+                + "where x.app_id=:a and x.store_id in (:stores) and x.del_flag='0' order by exists(select 1 from kg_insurance_refund r "
+                + "where r.apply_id=x.apply_id and r.status='pending') desc,x.apply_id desc limit 1",p("a",appId,"stores",stores));
+        if (policy == null || policy.get("applyId") == null) throw new ServiceException("当前身份无权查看这条报名的保险。协助招募不含保险权限，请切换为该门店的合作商家、换工主理人或所属城市负责人",403);
+        decorateApply(policy);
+        return p("storeId",policy.get("storeId"),"candidate",p("appId",appId,"name",policy.get("insuredName"),"insurable",false),
+                "plans",java.util.Collections.emptyList(),"apply",policy);
     }
 
     /**
@@ -503,8 +535,11 @@ public class KgInsuranceService
     @Transactional(rollbackFor = Exception.class)
     public String effectByManager(StaffSupport.Ctx c,Long applyId,String policyNo,String startDate,String endDate)
     {
-        if (!"manager".equals(c.role) || !com.ruoyi.kangaroo.security.AppUserContext.messageMediationStores("manager").contains(c.storeId))
-            throw new ServiceException("请由当前门店的换工主理人登记保单",403);
+        boolean manager = "manager".equals(c.role) && com.ruoyi.kangaroo.security.AppUserContext.messageMediationStores("manager").contains(c.storeId);
+        boolean lead = RolePhase.isCityLead(c.role) && com.ruoyi.kangaroo.security.AppUserContext.insuranceStores(c.role).contains(c.storeId)
+                && cityRegistrar(c.uid(),c.storeId);
+        if (!manager && !lead)
+            throw new ServiceException(RolePhase.isNew() ? "请使用有本店保单登记权限的身份" : "请由当前门店的换工主理人登记保单",403);
         // 与控制器共用保险审核权限；门店范围和不可处理本人投保的限制保持不变。
         StaffPerms.require(c.role, "insurance", StaffPerms.AUDIT);
         Map<String, Object> x = db.must("select store_id, app_user_id, insured_name, status from kg_insurance_apply "

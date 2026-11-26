@@ -106,6 +106,20 @@ class CityLeadScopeTest
         AppUserContext.remove();
     }
 
+    @Test void lookupsExpireAtRequestAndJobBoundaries() {
+        org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
+            new org.springframework.web.context.request.ServletRequestAttributes(new org.springframework.mock.web.MockHttpServletRequest()));
+        try {
+            scope.leadsOf(LIJIANG_A); scope.leadsOf(LIJIANG_B); scope.leadsOf(LIJIANG_A);
+            org.mockito.Mockito.verify(db).list(contains("from kg_store where status = '0'"),anyMap());
+            org.mockito.Mockito.verify(db).list(contains("select distinct g.app_user_id"),anyMap());
+        } finally { org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes(); }
+        CityLeadScope.withJobScope(()->{scope.leadsOf(LIJIANG_A);scope.leadsOf(LIJIANG_A);});
+        grantRows.clear();
+        assertTrue(scope.stores(LEAD).isEmpty());
+        org.mockito.Mockito.verify(db,org.mockito.Mockito.times(2)).list(contains("select distinct g.app_user_id"),anyMap());
+    }
+
     @Test
     void coversSameCityStoresAfterNormalizingTheName()
     {

@@ -251,10 +251,11 @@ public class KgStaffInterviewService
         // 视频通话服务（第三方实时音视频）尚未签约接入：页面据此改走电话联系，不能假装进了视频间
         d.put("videoEnabled", Boolean.FALSE);
         // 与用户端一致：时段被释放、再被别人约走后不再显示，免得员工把下一位的会议号发给这位
-        // 员工给这场面试单独填的会议信息存在 kg_interview.remark（跟着面试走，改期时清空）；没填时才用时段上预设的
-        Map<String,Object> meetingSlot=db.one("select meeting_info from kg_interview_slot where slot_id=:id and booked_app_id=:app and del_flag='0'",p("id",r.get("slotId"),"app",r.get("appId")));
+        Map<String,Object> meetingSlot=db.one("select meeting_info,capacity from kg_interview_slot where slot_id=:id and booked_app_id=:app and del_flag='0'",p("id",r.get("slotId"),"app",r.get("appId")));
         String ownMeeting=str(r.get("ivMeeting")).trim();
-        d.put("meetingInfo", meetingSlot==null?null:(ownMeeting.isEmpty()?meetingSlot.get("meetingInfo"):ownMeeting));
+        boolean sharedMeeting=meetingSlot!=null && StaffSupport.toInt(meetingSlot.get("capacity"),1)>1;
+        d.put("sharedMeeting",sharedMeeting);
+        d.put("meetingInfo", meetingSlot==null?null:(sharedMeeting || ownMeeting.isEmpty()?meetingSlot.get("meetingInfo"):ownMeeting));
         d.put("canEditMeeting", booked && "booked".equals(str(r.get("istatus"))) && meetingSlot!=null && fullContact
                 && !"online".equals(r.get("jobType")) && !c.uid().equals(KgJdbc.asLong(r.get("appUserId"))));
         d.put("userIntent", r.get("userIntent"));
@@ -369,9 +370,11 @@ public class KgStaffInterviewService
     {
         List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
         Long current = KgJdbc.asLong(r.get("slotId"));
-        List<Map<String, Object>> rows = db.list("select slot_id, start_time, end_time, status from kg_interview_slot "
-                + "where del_flag = '0' and (slot_id = :cur or (store_id = :store and (job_id is null or job_id = :job) "
-                + "and status = 'open' and start_time > :now)) order by start_time limit 7",
+        List<Map<String, Object>> rows = db.list("select min(slot_id) slot_id,start_time,end_time from kg_interview_slot "
+                + "where del_flag='0' and (slot_id=:cur or (store_id=:store and (job_id is null or job_id=:job) "
+                + "and offer_only=0 and status='open' and start_time>:now and not exists(select 1 from kg_interview_slot old "
+                + "where old.slot_id=:cur and old.start_time=kg_interview_slot.start_time and old.end_time=kg_interview_slot.end_time))) "
+                + "group by start_time,end_time order by case when min(slot_id)=:cur then 0 else 1 end,start_time",
                 p("cur", current, "store", r.get("storeId"), "job", r.get("jobId"), "now", now));
         for (Map<String, Object> s : rows)
         {
@@ -396,7 +399,7 @@ public class KgStaffInterviewService
         q.add("为什么选择「" + title + "」这个岗位？你有什么相关经验？");
         if ("volunteer".equals(type))
         {
-            q.add("换宿期间你希望收获什么？每天能投入多少时间？");
+            q.add("换工期间你希望收获什么？每天能投入多少时间？");
         }
         else if ("parttime".equals(type))
         {
@@ -434,11 +437,7 @@ public class KgStaffInterviewService
         }
     }
 
-    /**
-     * 会议信息写在这场面试上（kg_interview.remark），不再写到时段上：
-     * 之前写时段，候选人改期后旧时段放回可约池，下一位约到这个时段就会看到上一位的会议号。
-     * 仍要求时段由本报名占着，免得改到一条已改期 / 已释放的面试。
-     */
+    /** 单人面试修改本人的邀请，多人面试更新同场所有席位共用的邀请。 */
     @Transactional(rollbackFor = Exception.class)
     public Map<String,Object> meeting(StaffSupport.Ctx c, Long interviewId, String text)
     {
@@ -449,13 +448,27 @@ public class KgStaffInterviewService
             throw new ServiceException("当前面试状态不能修改会议信息",409);
         String info=text==null?"":text.trim();
         if(info.isEmpty() || info.length()>500) throw new ServiceException("请填写 1–500 字的会议号或链接",422);
-        int changed=db.update("update kg_interview i join kg_interview_slot s on s.slot_id=i.slot_id join kg_application a on a.app_id=i.app_id "
-            + "set i.remark=:m,i.update_by=:u,i.update_time=now() where i.interview_id=:id and s.slot_id=:slot and a.app_id=:app and a.store_id=:store "
-            + "and s.store_id=:store and s.booked_app_id=a.app_id and s.status='booked' and s.del_flag='0' and i.status='booked' "
-            + "and a.status='interview_booked' and a.del_flag='0'",p("m",info,"u","staff:"+c.uid(),"id",interviewId,"slot",r.get("slotId"),"app",r.get("appId"),"store",c.storeId));
-        if(changed!=1) throw new ServiceException("面试已改期或时段已释放，请刷新后重试",409);
+        updateMeetingForBooking(db,interviewId,r.get("slotId"),r.get("appId"),c.storeId,info,"staff:"+c.uid());
         support.op(c,"interview:meeting","设置面试会议信息","general","面试编号 "+interviewId,true,null);
         return detail(c,interviewId);
+    }
+
+    static void updateMeetingForBooking(KgJdbc db,Long interviewId,Object slotId,Object appId,Long store,String info,String by)
+    {
+        Map<String,Object> params=p("m",info,"u",by,"id",interviewId,"slot",slotId,"app",appId,"store",store);
+        // 与选择候选场次共用门店锁，避免两个处理人各锁一个席位再同时修改全场。
+        db.one("select store_id from kg_store where store_id=:store for update",params);
+        String booking="kg_interview i join kg_interview_slot s on s.slot_id=i.slot_id join kg_application a on a.app_id=i.app_id ";
+        String guard=" where i.interview_id=:id and s.slot_id=:slot and a.app_id=:app and a.store_id=:store "
+                + "and s.store_id=:store and s.booked_app_id=a.app_id and s.status='booked' and s.del_flag='0' "
+                + "and i.status='booked' and a.status='interview_booked' and a.del_flag='0'";
+        Map<String,Object> slot=db.one("select s.capacity from "+booking+guard+" for update",params);
+        if(slot==null) throw new ServiceException("面试已改期或时段已释放，请刷新后重试",409);
+        if(StaffSupport.toInt(slot.get("capacity"),1)>1) {
+            KgStaffSlotService.updateSessionMeeting(db,slotId,info,by);
+        } else {
+            db.update("update kg_interview set remark=:m,update_by=:u,update_time=now() where interview_id=:id",params);
+        }
     }
 
     /** 改期：只换时段，不动报名状态 */
@@ -469,12 +482,23 @@ public class KgStaffInterviewService
         {
             throw new ServiceException("当前状态【" + ApplicationStatus.label(str(r.get("status"))) + "】不能改期");
         }
+        apps.requireAvailablePosition(KgJdbc.asLong(r.get("appUserId")),KgJdbc.asLong(r.get("appId")),str(r.get("jobType")));
         Long oldSlot = KgJdbc.asLong(r.get("slotId"));
         if (slotId == null || slotId.equals(oldSlot))
         {
             throw new ServiceException("请选择一个新的面试时段");
         }
         Long appId = KgJdbc.asLong(r.get("appId"));
+        // 与义工改期、终止报名相同的锁顺序。等待期间原时段可能已经被另一端换走。
+        Map<String, Object> application = db.must("select status from kg_application where app_id=:app and store_id=:store and del_flag='0' for update",
+                p("app", appId, "store", c.storeId), "报名不存在");
+        Map<String, Object> interview = db.must("select slot_id,status from kg_interview where interview_id=:id and app_id=:app and del_flag='0' for update",
+                p("id", interviewId, "app", appId), "面试不存在");
+        if (!ApplicationStatus.INTERVIEW_BOOKED.equals(str(application.get("status"))) || !"booked".equals(str(interview.get("status")))
+                || oldSlot == null || !oldSlot.equals(KgJdbc.asLong(interview.get("slotId"))))
+        {
+            throw new ServiceException("面试安排已更新，请刷新后重选时段", HttpStatus.CONFLICT);
+        }
         Map<String, Object> slot = db.must("select * from kg_interview_slot where slot_id = :id and del_flag = '0'",
                 p("id", slotId), "面试时段不存在");
         if (!KgJdbc.asLong(slot.get("storeId")).equals(KgJdbc.asLong(r.get("storeId"))))
@@ -493,23 +517,26 @@ public class KgStaffInterviewService
         }
         // 先释放旧时段再占新时段：uk_slot_booked 要求一条报名同时只能占一个时段，顺序反了必然撞唯一键返回 500
         // （2026-09-28 复核发现员工端改期每次都失败）；占新时段失败时整个事务回滚，旧时段原样保留
-        db.update("update kg_interview_slot set status = 'open', booked_app_id = null, update_time = now() "
+        if (st.equals(StaffSupport.parse(r.get("startTime"))) && StaffSupport.parse(slot.get("endTime")).equals(StaffSupport.parse(r.get("endTime"))))
+            throw new ServiceException("新时段和原时段一样");
+        slotId = KgStaffSlotService.availableSeat(db,slotId,c.storeId,KgJdbc.asLong(r.get("jobId")),false);
+        db.update("update kg_interview_slot set status = if(seat_closed=1,'closed','open'), del_flag = if(offer_only=1,'2',del_flag), booked_app_id = null, update_time = now() "
                 + "where slot_id = :id and booked_app_id = :app and del_flag = '0'", p("id", oldSlot, "app", appId));
         if (db.update("update kg_interview_slot set status = 'booked', booked_app_id = :app, update_time = now() "
                 + "where slot_id = :id and status = 'open' and del_flag = '0'", p("id", slotId, "app", appId)) == 0)
         {
-            throw new ServiceException("该时段刚刚被占用，请选择其他时段");
+            throw new ServiceException("该时段刚刚被占用，请选择其他时段", HttpStatus.CONFLICT);
         }
         // 门店改期不计入 reschedule_count：那是候选人自己的改期额度（最多 2 次），之前门店改一次就吃掉候选人一次。
         // 门店改期只记 rescheduled_time，次数和原因在 kg_application_log 里有（「面试改期至 …」）
         // 单独填的会议信息是按原时间约的，改期后清空，避免候选人按旧会议号入会；新时段有预设的就显示预设
         int n = db.update("update kg_interview set slot_id = :slot, start_time = :st, end_time = :et, remark = null, "
                 + "rescheduled_time = now(), update_by = :u, update_time = now() "
-                + "where interview_id = :id and status = 'booked'",
-                p("slot", slotId, "st", slot.get("startTime"), "et", slot.get("endTime"), "u", "staff:" + c.uid(), "id", interviewId));
+                + "where interview_id = :id and slot_id=:old and status = 'booked' and exists (select 1 from kg_application a where a.app_id=:app and a.status='interview_booked' and a.del_flag='0')",
+                p("old",oldSlot,"app",appId,"slot", slotId, "st", slot.get("startTime"), "et", slot.get("endTime"), "u", "staff:" + c.uid(), "id", interviewId));
         if (n == 0)
         {
-            throw new ServiceException("面试状态已变化，请刷新后重试");
+            throw new ServiceException("面试状态已变化，请刷新后重试", HttpStatus.CONFLICT);
         }
         String when = StaffSupport.fmt(st, "M月d日 HH:mm");
         Map<String, Object> log = new LinkedHashMap<String, Object>();

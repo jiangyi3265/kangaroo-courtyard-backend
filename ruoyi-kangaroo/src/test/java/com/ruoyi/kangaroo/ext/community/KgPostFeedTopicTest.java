@@ -93,7 +93,7 @@ class KgPostFeedTopicTest
         // 2026-10-17 主人拍板：「旅居日常」改名「旅居攻略」，代码还是 daily
         assertEquals("旅居攻略", KgPostService.KIND_LABEL.get("daily"));
         assertEquals(Arrays.asList("volunteer", "parttime", "fulltime"), new ArrayList<>(KgPostService.DIARY_JOB_LABEL.keySet()));
-        assertEquals(Arrays.asList("换宿旅行", "线下兼职", "全职"), new ArrayList<>(KgPostService.DIARY_JOB_LABEL.values()));
+        assertEquals(Arrays.asList("换工旅行", "线下兼职", "全职"), new ArrayList<>(KgPostService.DIARY_JOB_LABEL.values()));
         assertFalse(KgPostService.DIARY_JOB_LABEL.containsKey("online"), "线上任务不算旅居经验");
     }
 
@@ -151,10 +151,13 @@ class KgPostFeedTopicTest
     void buddiesAcceptAKeywordWithTheSameRules()
     {
         service.buddies(7L, "大理", null, null, null, false, null, "徒步%");
-        verify(db).list(argThat((String sql) -> sql.contains(" and (p.title like :kw or p.content like :kw or p.tags like :kw)")), argThat(m -> "%徒步\\%%".equals(m.get("kw"))));
         service.buddies(7L, "大理", null, null, null, false, null);
         service.buddies(7L, "大理", null, null, null, false, null, "  ");
-        verify(db, times(2)).list(argThat((String sql) -> sql.contains("p.kind = 'buddy'") && !sql.contains(":kw")), argThat(m -> !m.containsKey("kw")));
+        for (String select : Arrays.asList("select p.category", "select p.*,"))
+        {
+            verify(db).list(argThat((String sql) -> sql.startsWith(select) && sql.contains(" and (p.title like :kw or p.content like :kw or p.tags like :kw)")), argThat(m -> "%徒步\\%%".equals(m.get("kw"))));
+            verify(db, times(2)).list(argThat((String sql) -> sql.startsWith(select) && sql.contains("p.kind = 'buddy'") && !sql.contains(":kw")), argThat(m -> !m.containsKey("kw")));
+        }
     }
 
     // ---------------------------------------------------------------- 话题（「话题｜标题」）
@@ -203,7 +206,7 @@ class KgPostFeedTopicTest
         when(db.one(startsWith("select p.* from kg_post p where p.post_id"), anyMap())).thenReturn(row("kind", "diary", "refType", "application", "refId", 40L));
         when(db.list(startsWith(DIARY_JOBS), anyMap())).thenReturn(Collections.singletonList(p("appId", 40L, "jobType", "volunteer")));
         Map<String, Object> d = service.detail(5L, null);
-        assertEquals("换宿旅行", d.get("topicLabel"));
+        assertEquals("换工旅行", d.get("topicLabel"));
         assertEquals("经验分享", d.get("kindLabel"));
     }
 
@@ -226,7 +229,7 @@ class KgPostFeedTopicTest
         // 2026-10-16 内测反馈 2.0：已到岗、还没做完的也算（和简历「平台记录」同一口径），带 ongoing 让页面显示「进行中」
         assertEquals(4, list.size(), "已到岗还没结束的也算");
         assertEquals(Arrays.asList("volunteer", "parttime", "fulltime", "parttime"), Arrays.asList(list.get(0).get("jobType"), list.get(1).get("jobType"), list.get(2).get("jobType"), list.get(3).get("jobType")));
-        assertEquals(Arrays.asList("换宿旅行", "线下兼职", "全职"), Arrays.asList(list.get(0).get("jobTypeLabel"), list.get(1).get("jobTypeLabel"), list.get(2).get("jobTypeLabel")));
+        assertEquals(Arrays.asList("换工旅行", "线下兼职", "全职"), Arrays.asList(list.get(0).get("jobTypeLabel"), list.get(1).get("jobTypeLabel"), list.get(2).get("jobTypeLabel")));
         assertEquals(Arrays.asList(false, false, false, true), Arrays.asList(list.get(0).get("ongoing"), list.get(1).get("ongoing"), list.get(2).get("ongoing"), list.get(3).get("ongoing")));
         assertEquals("2099.01.01–2099.01.10", list.get(3).get("date"));
     }

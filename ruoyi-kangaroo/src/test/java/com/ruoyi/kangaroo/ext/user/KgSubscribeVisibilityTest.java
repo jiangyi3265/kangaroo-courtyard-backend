@@ -18,9 +18,11 @@ class KgSubscribeVisibilityTest {
    assertEquals(1L,AppUserContext.getUserId());
    return "keeper".equals(AppUserContext.messageRole())&&AppUserContext.messageStores().equals(Collections.singletonList(9L))?new KgMessage():null;
   });
-  AppLoginUser caller=new AppLoginUser();caller.setUserId(99L);AppUserContext.set(caller);AppUserContext.messageScope(Collections.singletonList(100L),"merchant");
+  AppLoginUser caller=new AppLoginUser();caller.setUserId(99L);AppUserContext.set(caller);AppUserContext.messageScope(Collections.singletonList(100L),"manager",21L);
+  AppUserContext.insuranceScope(Arrays.asList(100L,101L));
   assertEquals("store:9:keeper",new KgSubscribeVisibility(identities,messages).authorizedScope(1L,77L,"staff"));
-  assertSame(caller,AppUserContext.get());assertEquals("merchant",AppUserContext.messageRole());assertEquals(Collections.singletonList(100L),AppUserContext.messageStores());
+  assertSame(caller,AppUserContext.get());assertEquals("manager",AppUserContext.messageRole());assertEquals(Collections.singletonList(100L),AppUserContext.messageStores());
+  assertEquals(21L,AppUserContext.messageCityId());assertEquals(Arrays.asList(100L,101L),AppUserContext.insuranceScope());
  }
  @Test void RevokedStaffCannotReceiveAnOldStaffNotification(){
   AppIdentityLoader identities=mock(AppIdentityLoader.class);KgMessageMapper messages=mock(KgMessageMapper.class);

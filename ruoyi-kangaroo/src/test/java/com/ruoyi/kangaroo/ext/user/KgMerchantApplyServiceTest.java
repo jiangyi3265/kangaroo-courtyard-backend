@@ -136,6 +136,51 @@ class KgMerchantApplyServiceTest
         verify(db, never()).insert(anyString(), anyMap());
     }
 
+    private static Map<String, Object> formUsingVerifiedPhone()
+    {
+        Map<String, Object> body = form();
+        body.remove("phone");
+        body.put("useVerifiedPhone", true);
+        body.put("expectedPhoneMask", "139****5678");
+        return body;
+    }
+
+    @Test
+    void applicantCanUseVerifiedPhoneWithoutSendingTheFullNumber()
+    {
+        Map<String, Object> result = service.apply(1015L, formUsingVerifiedPhone());
+        verify(db).insert(eq("kg_merchant_apply"), argThat(row ->
+                "13912345678".equals(row.get("phone")) && "new".equals(row.get("status"))));
+        verify(db, never()).insert(eq("kg_staff_grant"), anyMap());
+        assertFalse(result.toString().contains("13912345678"));
+    }
+
+    @Test
+    void missingVerificationOrStaleDisplayedNumberCannotSubmit()
+    {
+        Map<String, Object> body = formUsingVerifiedPhone();
+        body.put("expectedPhoneMask", "138****1234");
+        assertEquals(409, code(body));
+        body.remove("expectedPhoneMask");
+        assertEquals(409, code(body));
+        when(db.one(contains("from kg_app_user where user_id = :u for update"), anyMap()))
+                .thenReturn(p("userId", 1015L, "phone", "13912345678", "status", "0", "delFlag", "0"));
+        assertEquals(428, code(formUsingVerifiedPhone()));
+        verify(db, never()).insert(anyString(), anyMap());
+    }
+
+    @Test
+    void verifiedPhoneModeIsExplicitAndCannotOverrideAnIncorrectSubmittedPhone()
+    {
+        Map<String, Object> body = formUsingVerifiedPhone();
+        body.put("useVerifiedPhone", "true");
+        assertEquals(422, code(body));
+        body.put("useVerifiedPhone", true);
+        body.put("phone", "13800000000");
+        assertEquals(422, code(body));
+        verify(db, never()).insert(anyString(), anyMap());
+    }
+
     @Test
     void cityMustBeInTheDictionaryAndPassTheContentCheck()
     {

@@ -26,12 +26,13 @@ public class OpsMonthly {
         require(!now.isBefore(m.plusMonths(1).atDay(1).atTime(0,5)),"月度总结在次月1日00:05后生成，为最后一天日报预留提交时间");scope.requireAdminCity(city,false);
         Map<String,Object> row=db.one("select * from kg_ops_monthly where month_key=:m and city_id=:c and role_code=:r and owner_id=:u for update",p("m",month,"c",city,"r",role,"u",owner));
         if(row!=null)return present(row);
-        List<Long> stores;String name;
-        if(owner==0){stores=scope.cityStores(city);name="地区团队";}else{Map<String,Object> own=scope.requireOwned(owner,city,role);stores=OpsScope.ids(own);name=text(own.get("ownerName"));}
+        List<Long> stores;String name;boolean standIn=false;
+        if(owner==0){stores=scope.cityStores(city);name="地区团队";}else{Map<String,Object> own=scope.requireOwned(owner,city,role);stores=OpsScope.ids(own);name=text(own.get("ownerName"));standIn=Boolean.TRUE.equals(own.get("standIn"));}
         Map<String,Object> counts=metrics.counts(stores,monthStart(m),monthEnd(m));
         List<Map<String,Object>> progress=targets.progress(city,role,owner,m,monthEnd(m));
         Map<String,Object> ps=p("m",month,"c",city,"r",role,"u",owner,"f",m.atDay(1).toString(),"t",m.plusMonths(1).atDay(1).toString());
-        String ownerWhere=owner==0?"":" and owner_id=:u";
+        String ownerWhere=owner==0?"":" and owner_id=:u and stand_in=:si";
+        if(owner!=0)ps.put("si",standIn?1:0);
         List<Map<String,Object>> reports=db.list("select report_id,owner_name,biz_date,status,manual_json from kg_ops_daily where city_id=:c and role_code=:r and biz_date>=:f and biz_date<:t"+ownerWhere+" order by biz_date,report_id",ps);
         List<Map<String,Object>> actions=new ArrayList<>();int submitted=0;
         for(Map<String,Object> report:reports){if(!"submitted".equals(report.get("status")))continue;submitted++;Map<String,Object> manual=JSON.parseObject(text(report.remove("manualJson")));report.put("plan",manual.get("tomorrowPlan"));report.put("issues","keeper".equals(role)?manual.get("yesterdayIssues"):manual.get("issues"));report.put("remedies",manual.get("remedies"));actions.add(report);}

@@ -13,6 +13,11 @@ import com.ruoyi.kangaroo.ext.KgJdbc;
  @PostConstruct public void check(){
   if(!enabled)return;
   if(db.count("select count(*) from kg_schema_version where version=111 and name='insurance_payment' and checksum='4f4edc8d3570fdc184c6a9309fbff9fd4c64002a0b596d24a2a967fa65529d7f'",KgJdbc.p())!=1)fail();
+  if(db.count("select count(*) from kg_schema_version where version=125 and name='insurance_departure_refund' and checksum='2c0ca9fce8c42774489d6eeafb96874ccd9829b360da2d85fa8d8144ead069e6'",KgJdbc.p())!=1)
+   throw new IllegalStateException("Insurance departure schema incomplete; run sql/kangaroo/V125__insurance_departure_refund.sql");
+  if(db.count("select count(*) from kg_schema_version where version=134 and name='city_lead_duties' and checksum='184fd293d776c110f811ee278dfe2e90f8f70f020bd09641f83961273c02d693'",KgJdbc.p())!=1)
+   throw new IllegalStateException("请执行 sql/kangaroo/V134__city_lead_duties.sql");
+  requireColumns("kg_insurance_refund","departure_date,verified_departure_date,verified_by,verified_at");
   requireColumns("kg_insurance_request","payer_user_id,request_kind,request_key,request_hash,apply_id,refund_id,created_at");
   requireColumns("kg_insurance_payment","apply_id,payer_user_id,store_id,request_key,request_hash,pay_no,amount,method,status,refund_amount,refund_required,expire_time,paid_at,created_at");
   requireColumns("kg_insurance_account","user_id,balance,updated_at");
@@ -24,6 +29,11 @@ import com.ruoyi.kangaroo.ext.KgJdbc;
   }
   if(db.count("select count(*) from information_schema.columns where table_schema=database() and table_name='kg_insurance_refund' and column_name='active_apply_id' and extra like '%STORED GENERATED%' and generation_expression like '%pending%' and generation_expression like '%processing%'",KgJdbc.p())!=1)fail();
   if(db.count("select count(*) from information_schema.table_constraints where constraint_schema=database() and constraint_name in ('ck_ins_payment_amount','ck_ins_account_balance','ck_ins_refund_amount') and constraint_type='CHECK' and enforced='YES'",KgJdbc.p())!=3)fail();
+  // V134 的结构本身也要在：零元规则、简历签收表、代岗日报列。撤回只做了一半时在这里拦住，不会带着旧规则启动。
+  if(db.count("select count(*) from information_schema.check_constraints where constraint_schema=database() and constraint_name='ck_ins_refund_amount' and check_clause like '%verified_departure_date%'",KgJdbc.p())!=1
+     ||db.count("select count(*) from information_schema.tables where table_schema=database() and table_name='kg_resume_forward_recipient'",KgJdbc.p())!=1
+     ||db.count("select count(*) from information_schema.columns where table_schema=database() and table_name='kg_ops_daily' and column_name='stand_in'",KgJdbc.p())!=1)
+   throw new IllegalStateException("请执行 sql/kangaroo/V134__city_lead_duties.sql");
  }
  private void requireColumns(String table,String names){List<String>columns=Arrays.asList(names.split(","));if(db.count("select count(*) from information_schema.columns where table_schema=database() and table_name=:t and column_name in (:c)",KgJdbc.p("t",table,"c",columns))!=columns.size())fail();}
  private void fail(){throw new IllegalStateException("Insurance payment schema incomplete; run "+migration());}

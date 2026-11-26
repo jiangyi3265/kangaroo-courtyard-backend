@@ -61,7 +61,7 @@ public class KgPostService implements KgReportHandler
         KIND_LABEL.put("diary", "经验分享");
         // 2026-10-17 主人拍板：「旅居日常」改名「旅居攻略」。只改显示的名字，代码还是 daily，老帖子自动变成旅居攻略
         KIND_LABEL.put("daily", "旅居攻略");
-        DIARY_JOB_LABEL.put("volunteer", "换宿旅行");
+        DIARY_JOB_LABEL.put("volunteer", "换工旅行");
         DIARY_JOB_LABEL.put("parttime", "线下兼职");
         DIARY_JOB_LABEL.put("fulltime", "全职");
         // 之前是 徒步登山 / 摄影 / 咖啡美食 / 骑行；现在按运营要的六类：新增拼饭（meal）、跑步（run），
@@ -376,7 +376,7 @@ public class KgPostService implements KgReportHandler
         {
             // 2026-10-17：分类是「其他」（自动识别没命中时落在这里）不当话题，卡片上之前成了「其他｜酒吧」，主人嫌难看；只显示标题。
             // 找搭子列表上的分类小标签（categoryLabel）照旧是「其他」
-            String cat = "other".equals(str(r.get("category"))) ? null : CATEGORY_LABEL.get(str(r.get("category")));
+            String cat = "other".equals(str(r.get("category"))) ? null : categoryLabel(str(r.get("category")));
             return cat == null ? "" : cat;
         }
         if ("daily".equals(kind))
@@ -424,7 +424,33 @@ public class KgPostService implements KgReportHandler
         return m;
     }
 
-    private String activeActivityClause() { return " and not exists (select 1 from kg_activity hidden_activity where (hidden_activity.activity_id = p.activity_id or (p.ref_type = 'activity' and hidden_activity.activity_id = p.ref_id)) and hidden_activity.status = 'cancelled')"; }
+    private static String activeActivityClause(String post)
+    {
+        return " and not exists (select 1 from kg_activity a where (a.activity_id = " + post + ".activity_id"
+                + " or (" + post + ".ref_type = 'activity' and a.activity_id = " + post + ".ref_id)"
+                + " or (" + post + ".link_type = 'activity' and a.activity_id = " + post + ".link_id))"
+                + " and (a.status in ('ended','cancelled') or coalesce(a.end_time, date_add(a.start_time, interval 4 hour)) <= now()))";
+    }
+
+    private static String categoryLabel(String key)
+    {
+        return key.startsWith("@") ? key.substring(1) : CATEGORY_LABEL.get(key);
+    }
+
+    private static String publishCategory(Map<String, Object> body, String text)
+    {
+        String custom = str(body.get("customCategory")).trim();
+        if (!custom.isEmpty())
+        {
+            for (Map.Entry<String,String> preset : CATEGORY_LABEL.entrySet())
+                if (preset.getValue().equals(custom)) return preset.getKey();
+            if (custom.length() > 12 || "全部".equals(custom) || custom.matches(".*[\\p{Cntrl}].*"))
+                throw new ServiceException("请填写 1 至 12 个字的搭子分类", 422);
+            return "@" + custom;
+        }
+        String preset = str(body.get("category"));
+        return CATEGORY_LABEL.containsKey(preset) ? preset : inferCategory(text);
+    }
 
     private String visibleClause(Long me)
     {
@@ -452,7 +478,7 @@ public class KgPostService implements KgReportHandler
         // 页码夹到 10 万：匿名接口传 page=107374184 时 (page-1)*20 会 int 溢出成负数，SQL 语法错 → 500
         Map<String, Object> ps = p("me", me, "off", (Math.min(Math.max(page, 1), 100000) - 1) * 20);
         StringBuilder where = new StringBuilder(" where p.del_flag = '0' and " + visibleClause(me));
-        where.append(activeActivityClause());
+        where.append(activeActivityClause("p"));
         if (keyword != null && !keyword.trim().isEmpty())
         {
             // 搜「%」「_」之前会匹配所有动态：通配符按字面找（KgLike 转义，参数绑定）
@@ -531,7 +557,7 @@ public class KgPostService implements KgReportHandler
         city = cities.businessCity(city);
         Map<String, Object> ps = p("me", me);
         StringBuilder where = new StringBuilder(" where p.del_flag = '0' and p.kind = 'buddy' and " + visibleClause(me)
-                + activeActivityClause());
+                + activeActivityClause("p"));
         String phaseSql=activityPhaseSql(activityPhase);
         if(phaseSql.isEmpty())where.append(" and (p.event_date is null or p.event_date >= curdate())");
         else where.append(" and exists(select 1 from kg_activity ap where ap.activity_id=p.activity_id and ap.del_flag='0' and "+phaseSql+")");
@@ -555,15 +581,22 @@ public class KgPostService implements KgReportHandler
             where.append(" and p.event_days = :days");
             ps.put("days", days);
         }
-        if (CATEGORY_LABEL.containsKey(category))
-        {
-            where.append(" and p.category = :cat");
-            ps.put("cat", category);
-        }
         if ("female".equals(gender) || "male".equals(gender))
         {
             where.append(" and p.gender_limit in ('', :g)");
             ps.put("g", gender);
+        }
+        Map<String,String> categories = new LinkedHashMap<>(CATEGORY_LABEL);
+        for (Map<String,Object> candidate : db.list("select p.category from kg_post p" + where
+                + " and p.category like '@%' group by p.category order by max(p.post_id) desc limit 100", ps))
+        {
+            String key = str(candidate.get("category"));
+            categories.put(key, categoryLabel(key));
+        }
+        if (CATEGORY_LABEL.containsKey(category) || (category != null && category.startsWith("@")))
+        {
+            where.append(" and p.category = :cat");
+            ps.put("cat", category);
         }
         List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
         List<Map<String, Object>> rows = db.list("select p.*, a.signed act_signed, a.place act_place, a.start_time act_start from kg_post p "
@@ -585,12 +618,12 @@ public class KgPostService implements KgReportHandler
             m.put("count", num(r.get("actSigned")));
             m.put("activityId", r.get("activityId"));
             m.put("avatars", r.get("activityId") == null ? new ArrayList<String>() : activities.avatars(KgJdbc.asLong(r.get("activityId")), 4));
-            m.put("categoryLabel", CATEGORY_LABEL.get(str(r.get("category"))));
+            m.put("categoryLabel", categoryLabel(str(r.get("category"))));
             out.add(m);
         }
         Map<String, Object> res = new LinkedHashMap<String, Object>();
         res.put("rows", out);
-        res.put("categories", CATEGORY_LABEL);
+        res.put("categories", categories);
         return res;
     }
 
@@ -598,7 +631,7 @@ public class KgPostService implements KgReportHandler
 
     private Map<String, Object> visiblePost(Long id, Long me)
     {
-        Map<String, Object> r = db.one("select p.* from kg_post p where p.post_id = :id and p.del_flag = '0' and " + visibleClause(me), p("id", id, "me", me));
+        Map<String, Object> r = db.one("select p.* from kg_post p where p.post_id = :id and p.del_flag = '0' and " + visibleClause(me) + activeActivityClause("p"), p("id", id, "me", me));
         if (r == null)
         {
             throw new ServiceException("动态不存在或已被隐藏", HttpStatus.NOT_FOUND.value());
@@ -814,7 +847,7 @@ public class KgPostService implements KgReportHandler
      */
     public Map<String, Object> userProfile(Long uid, Long me, Integer page)
     {
-        Map<String, Object> u = uid == null ? null : db.one("select user_id, nickname, avatar, phone_verified_time, status, del_flag, intro, city from kg_app_user where user_id = :u", p("u", uid));
+        Map<String, Object> u = uid == null ? null : db.one("select user_id, nickname, avatar, phone_verified_time, status, del_flag, intro, city, honorary_title from kg_app_user where user_id = :u", p("u", uid));
         if (u == null || !"0".equals(str(u.get("status"))) || !"0".equals(str(u.get("delFlag"))))
         {
             throw new ServiceException("用户不存在或已注销", 404);
@@ -828,6 +861,7 @@ public class KgPostService implements KgReportHandler
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("userId", uid);
         m.put("name", str(u.get("nickname")).isEmpty() ? "用户" + uid : u.get("nickname"));
+        m.put("honoraryTitle", str(u.get("honoraryTitle")));
         m.put("avatar", str(u.get("avatar")));
         m.put("intro", str(u.get("intro")));
         m.put("city", str(u.get("city")));
@@ -853,7 +887,7 @@ public class KgPostService implements KgReportHandler
         List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
         if (!blocked)
         {
-            rows.addAll(briefs(db.list("select p.* from kg_post p where p.app_user_id = :u and p.del_flag = '0' and " + visibleClause(me) + activeActivityClause()
+            rows.addAll(briefs(db.list("select p.* from kg_post p where p.app_user_id = :u and p.del_flag = '0' and " + visibleClause(me) + activeActivityClause("p")
                     + " order by p.post_id desc limit :size offset :off", p("u", uid, "me", me, "size", size, "off", offset)), me));
         }
         m.put("posts", rows);
@@ -897,7 +931,7 @@ public class KgPostService implements KgReportHandler
         int size = 20;
         int offset = (Math.min(Math.max(page == null ? 1 : page, 1), 100000) - 1) * size;
         List<Map<String, Object>> rows = briefs(db.list("select p.* from kg_favorite f join kg_post p on p.post_id = f.target_id "
-                + "where f.target_type = 'post' and f.app_user_id = :me and p.del_flag = '0' and " + visibleClause(me)
+                + "where f.target_type = 'post' and f.app_user_id = :me and p.del_flag = '0' and " + visibleClause(me) + activeActivityClause("p")
                 + " order by f.fav_id desc limit :size offset :off", p("me", me, "size", size, "off", offset)), me);
         Map<String, Object> res = new LinkedHashMap<String, Object>();
         res.put("rows", rows);
@@ -977,34 +1011,63 @@ public class KgPostService implements KgReportHandler
 
     public Map<String, Object> comments(Long postId, Long me, String sort)
     {
+        return comments(postId, me, sort, null, null, null);
+    }
+
+    public Map<String, Object> comments(Long postId, Long me, String sort, Integer size, Long before, Long beforeLikes)
+    {
         Map<String, Object> post = visiblePost(postId, me);
         Long authorId = KgJdbc.asLong(post.get("appUserId"));
-        String vis = "(c.status = 'visible'" + (me == null ? ")" : " or (c.status = 'pending' and c.app_user_id = :me))")
-                + (me == null ? "" : " and not exists (select 1 from kg_user_block b where (b.user_id = :me and b.blocked_id = c.app_user_id) "
-                        + "or (b.user_id = c.app_user_id and b.blocked_id = :me))");
-        String order = "new".equals(sort) ? "c.comment_id desc" : "c.likes desc, c.comment_id desc";
-        List<Map<String, Object>> tops = db.list("select c.* from kg_post_comment c where c.post_id = :p and c.parent_id = 0 and c.del_flag = '0' and " + vis
-                + " order by " + order + " limit 100", p("p", postId, "me", me));
+        boolean newest = "new".equals(sort);
+        // 无分页参数的旧客户端保留原来的首屏大小和内嵌回复数。
+        int pageSize = size == null ? 100 : Math.max(1, Math.min(100, size));
+        String cursor = "";
+        if (before != null)
+        {
+            if (!newest && beforeLikes == null) throw new ServiceException("请刷新评论后重试", 400);
+            cursor = newest ? " and c.comment_id < :before"
+                    : " and (c.likes < :likes or (c.likes = :likes and c.comment_id < :before))";
+        }
+        String order = newest ? "c.comment_id desc" : "c.likes desc, c.comment_id desc";
+        List<Map<String, Object>> tops = db.list("select c.* from kg_post_comment c where c.post_id = :p and c.parent_id = 0 and "
+                + commentSeen("c") + cursor + " order by " + order + " limit " + (pageSize + 1),
+                p("p", postId, "me", me, "before", before, "likes", beforeLikes));
         String city = str(post.get("city"));
         List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
-        for (Map<String, Object> c : tops)
+        for (Map<String, Object> c : tops.subList(0, Math.min(pageSize, tops.size())))
         {
             Map<String, Object> m = commentView(c, me, authorId, city);
-            List<Map<String, Object>> replies = db.list("select c.* from kg_post_comment c where c.parent_id = :pid and c.del_flag = '0' and " + vis
-                    + " order by c.comment_id limit 50", p("pid", c.get("commentId"), "me", me));
-            List<Map<String, Object>> rv = new ArrayList<Map<String, Object>>();
-            for (Map<String, Object> r : replies)
-            {
-                rv.add(commentView(r, me, authorId, city));
-            }
-            m.put("replies", rv);
+            Map<String,Object> replies = replyPage(postId, num(c.get("commentId")), me, authorId, city, 0L, size == null ? 50 : 1);
+            m.put("replies", replies.get("rows"));
+            m.put("hasMoreReplies", replies.get("hasMore"));
             out.add(m);
         }
         Map<String, Object> res = new LinkedHashMap<String, Object>();
         res.put("rows", out);
         res.put("total", visibleCommentCount(postId, me, num(post.get("comments"))));
         res.put("authorId", authorId);
+        res.put("hasMore", tops.size() > pageSize);
         return res;
+    }
+
+    public Map<String,Object> commentReplies(Long postId, Long parent, Long me, long after)
+    {
+        Map<String,Object> post = visiblePost(postId, me);
+        if (db.count("select count(*) from kg_post_comment c where c.comment_id=:parent and c.parent_id=0 and c.post_id=:p and "
+                + commentSeen("c"), p("parent", parent, "p", postId, "me", me)) == 0)
+            throw new ServiceException("留言不存在或已被隐藏", 404);
+        return replyPage(postId, parent, me, KgJdbc.asLong(post.get("appUserId")), str(post.get("city")), Math.max(0L, after), 20);
+    }
+
+    private Map<String,Object> replyPage(Long postId, long parent, Long me, Long author, String city, long after, int size)
+    {
+        List<Map<String,Object>> rows = db.list("select c.* from kg_post_comment c where c.parent_id=:parent and c.post_id=:p "
+                + "and c.comment_id>:after and " + commentSeen("c") + " order by c.comment_id limit " + (size + 1),
+                p("parent", parent, "p", postId, "after", after, "me", me));
+        List<Map<String,Object>> views = new ArrayList<Map<String,Object>>();
+        for (Map<String,Object> row : rows.subList(0, Math.min(size, rows.size())))
+            views.add(commentView(row, me, author, city));
+        return p("rows", views, "hasMore", rows.size() > size);
     }
 
     private Map<String, Object> commentView(Map<String, Object> c, Long me, Long authorId, String city)
@@ -1026,6 +1089,7 @@ public class KgPostService implements KgReportHandler
         m.put("liked", me != null && db.count("select count(*) from kg_post_comment_like where comment_id = :c and app_user_id = :u",
                 p("c", c.get("commentId"), "u", me)) > 0);
         m.put("pending", "pending".equals(str(c.get("status"))));
+        m.put("ipRegion", c.get("ipRegion"));
         m.put("dateText", md(c.get("createTime")));
         m.put("isMe", me != null && me.equals(uid));
         return m;
@@ -1039,6 +1103,12 @@ public class KgPostService implements KgReportHandler
 
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> comment(Long postId, Long me, Long parentId, String content, Object imageValue)
+    {
+        return comment(postId, me, parentId, content, imageValue, null);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> comment(Long postId, Long me, Long parentId, String content, Object imageValue, String ipRegion)
     {
         AccountState.requireActive(db, me);
         List<String> images = new ArrayList<String>();
@@ -1093,6 +1163,7 @@ public class KgPostService implements KgReportHandler
         row.put("app_user_id", me);
         row.put("parent_id", parent);
         row.put("reply_user_id", replyUser);
+        row.put("ip_region", ipRegion);
         row.put("images", String.join(",", images));
         row.put("content", text);
         row.put("status", status);
@@ -1195,7 +1266,7 @@ public class KgPostService implements KgReportHandler
         LINK_LABEL.put("job", "岗位");
         LINK_LABEL.put("activity", "活动");
         LINK_LABEL.put("post", "帖子");
-        JOB_TYPE_LABEL.put("volunteer", "换宿旅行");
+        JOB_TYPE_LABEL.put("volunteer", "换工旅行");
         JOB_TYPE_LABEL.put("parttime", "线下兼职");
         JOB_TYPE_LABEL.put("fulltime", "全职");
         JOB_TYPE_LABEL.put("online", "线上任务");
@@ -1208,16 +1279,16 @@ public class KgPostService implements KgReportHandler
     /** 岗位：小程序看得到的（招聘中 / 暂停，门店正常）；暂停的照常显示关联、点进去能看，只是选的时候只给招聘中的 */
     static final String JOB_SHOWN = "j.del_flag = '0' and j.status in ('published','paused') and st.status = '0' and st.del_flag = '0'";
     static final String JOB_PICK = "j.del_flag = '0' and j.status = 'published' and st.status = '0' and st.del_flag = '0'";
-    /** 活动：详情页看得到的（结束了也能看）；选的时候只给还没结束的（同活动列表 LISTABLE 的口径） */
-    static final String ACT_SHOWN = "a.del_flag = '0' and a.status in ('open','paused','closed','ended')";
+    /** 公共关联入口只展示仍在展示期的活动。 */
     static final String ACT_PICK = "a.del_flag = '0' and a.status in ('open','paused','closed') and coalesce(a.end_time, date_add(a.start_time, interval 4 hour)) > now()";
+    static final String ACT_SHOWN = ACT_PICK;
 
     static final String LINK_STAY_SQL = "select s.stay_id id, s.stay_name title, s.cover, s.city, s.area sub from kg_stay s where ";
     static final String LINK_STORE_SQL = "select st.store_id id, st.store_name title, st.cover, st.city, '' sub from kg_store st where ";
     static final String LINK_JOB_SQL = "select j.job_id id, j.title, j.cover, j.city, j.job_type, st.store_name sub from kg_job j join kg_store st on st.store_id = j.store_id where ";
     static final String LINK_ACT_SQL = "select a.activity_id id, a.title, a.cover, a.city, a.start_time from kg_activity a where ";
 
-    static final String POST_SHOWN = "lp.status = 'online' and lp.del_flag = '0'";
+    static final String POST_SHOWN = "lp.status = 'online' and lp.del_flag = '0'" + activeActivityClause("lp");
     static final String LINK_POST_SQL = "select lp.post_id id, lp.title, substring_index(coalesce(lp.images,''), ',', 1) cover, lp.city, lp.kind post_kind from kg_post lp where ";
 
     /** 按类型给出查询的开头、条件和编号列：pick = true 是「现在能选」（搜索、发布校验），false 是「还看得到」（信息流 / 详情的「关联：XXX」）；不认识的类型给 null */
@@ -1701,7 +1772,7 @@ public class KgPostService implements KgReportHandler
             }
             if (!ok)
             {
-                throw new ServiceException("发布经验分享需要先选择一段已完成的换宿、兼职或全职经历（已到岗、还在做的也可以）", 422);
+                throw new ServiceException("发布经验分享需要先选择一段已完成的换工、兼职或全职经历（已到岗、还在做的也可以）", 422);
             }
         }
         else if (refId != null && !LINK_LABEL.containsKey(refType))
@@ -1730,7 +1801,9 @@ public class KgPostService implements KgReportHandler
                 refId = linkId;
             }
         }
-        String level = guard.check(title, content, str(b.get("tags")));
+        String category = "buddy".equals(kind) ? publishCategory(b, title + " " + content + " " + str(b.get("tags"))) : "";
+        String level = category.startsWith("@") ? guard.check(title, content, str(b.get("tags")), category.substring(1))
+                : guard.check(title, content, str(b.get("tags")));
         String status = guard.initialStatus(level);
         String reviewMode = guard.mode();
         // 2026-10-16 内测反馈 2.0：review-mode=auto 时，不带图的旅居日常 / 经验分享过了本地检查、微信内容安全接口也判通过就直接发布。
@@ -1751,8 +1824,7 @@ public class KgPostService implements KgReportHandler
         row.put("tags", StaffSupport.cut(str(b.get("tags")), 128));
         if ("buddy".equals(kind))
         {
-            String cat = str(b.get("category"));
-            row.put("category", CATEGORY_LABEL.containsKey(cat) ? cat : inferCategory(title + " " + content + " " + str(b.get("tags"))));
+            row.put("category", category);
             // 同行性别：不传 = 不限；只认 '' / female / male，别的值直接拒绝（不悄悄当成不限，免得发帖人以为限定了）
             String genderLimit = str(b.get("genderLimit")).trim();
             if (!GENDER_LIMIT_LABEL.containsKey(genderLimit))
@@ -1888,10 +1960,35 @@ public class KgPostService implements KgReportHandler
 
     public List<Map<String, Object>> mine(Long me, Integer page)
     {
+        return mine(me, page, null);
+    }
+
+    public List<Map<String, Object>> mine(Long me, Integer page, String kind)
+    {
+        return mine(me, page, kind, null);
+    }
+
+    public List<Map<String, Object>> mine(Long me, Integer page, String kind, Long beforePostId)
+    {
         // 老客户端不传页码时保留最近 50 条；新客户端连续加载，历史内容不会被 50 条截断。
         int size = page == null ? 50 : 20;
         int offset = page == null ? 0 : (Math.min(Math.max(page, 1), 100000) - 1) * size;
-        List<Map<String, Object>> rows = db.list("select p.* from kg_post p where p.app_user_id = :u and p.del_flag = '0' order by p.post_id desc limit :size offset :off", p("u", me, "size", size, "off", offset));
+        Map<String,Object> params = p("u", me, "size", size, "off", offset);
+        String filter = "";
+        if (kind != null && KINDS.contains(kind))
+        {
+            filter = " and p.kind = :kind";
+            params.put("kind", kind);
+        }
+        // Continue after the last delivered post even if earlier posts were deleted or added.
+        if (beforePostId != null && beforePostId > 0)
+        {
+            filter += " and p.post_id < :before";
+            params.put("before", beforePostId);
+            params.put("off", 0);
+        }
+        List<Map<String, Object>> rows = db.list("select p.* from kg_post p where p.app_user_id = :u and p.del_flag = '0'"
+                + filter + " order by p.post_id desc limit :size offset :off", params);
         List<Map<String, Object>> out = briefs(rows, me);
         for (int i = 0; i < rows.size(); i++)
         {

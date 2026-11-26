@@ -216,8 +216,47 @@ class KgStaffTaskFlowTest
     }
 
     @Test
+    void sameCountWithDifferentPeopleRequiresANewPreview()
+    {
+        List<Map<String,Object>> current = new ArrayList<>();
+        current.add(grant(5, 100, 3, "keeper", "大理"));
+        when(db.list(contains("from kg_staff_grant g left join kg_store s"), anyMap())).thenReturn(current);
+        when(db.claimIdem(anyString(), anyString())).thenReturn(true);
+        Map<String,Object> body = p("mode", "all", "title", "盘点", "description", "拍照",
+                "requestId", "abcdefghijklmnop1234", "audienceVersion", service.audience("all", null, null, null).get("version"));
+        current.set(0, grant(6, 101, 3, "keeper", "大理"));
+        assertEquals(409, code(() -> service.assign(body, "admin", 1L)));
+        verify(db, never()).insert(eq("kg_staff_task_batch"), anyMap());
+        verifyNoInteractions(support);
+        body.put("audienceVersion", service.audience("all", null, null, null).get("version"));
+        assertEquals(1, service.assign(body, "admin", 1L).get("count"));
+        verify(db).insert(eq("kg_staff_task"), argThat(m -> Long.valueOf(101).equals(m.get("assignee_id"))));
+    }
+
+    @Test
+    void retryUsesTheOriginalReceiptAfterTheLastRecipientLeaves()
+    {
+        List<Map<String,Object>> current = new ArrayList<>();
+        current.add(grant(5, 100, 3, "keeper", "大理"));
+        when(db.list(contains("from kg_staff_grant g left join kg_store s"), anyMap())).thenReturn(current);
+        when(db.claimIdem(anyString(), anyString())).thenReturn(true, false);
+        when(db.insert(eq("kg_staff_task_batch"), anyMap())).thenReturn(50L);
+        when(db.insert(eq("kg_staff_task"), anyMap())).thenReturn(71L);
+        Map<String,Object> body = p("mode", "all", "title", "盘点", "description", "拍照", "requestId", "abcdefghijklmnop1234");
+        Map<String,Object> first = service.assign(body, "admin", 1L);
+        ArgumentCaptor<Map<String,Object>> task = ArgumentCaptor.forClass(Map.class);
+        verify(db).insert(eq("kg_staff_task"), task.capture());
+        when(db.list(contains("request_key=:k for update"), anyMap())).thenReturn(Arrays.asList(
+                p("taskId", 71L, "batchId", 50L, "requestHash", task.getValue().get("request_hash"))));
+        current.clear();
+        assertEquals(first, service.assign(body, "admin", 1L));
+        verify(db, times(1)).insert(eq("kg_staff_task_batch"), anyMap());
+    }
+
+    @Test
     void pickStillLimitedAndEmptyAudienceRefused()
     {
+        when(db.claimIdem(anyString(), anyString())).thenReturn(true);
         assertEquals(422, code(() -> service.assign(p("mode", "pick", "title", "a", "description", "b", "requestId", "abcdefghijklmnop1234", "grantIds", new ArrayList<>()), "admin", 1L)));
         when(db.list(contains("from kg_staff_grant g left join kg_store s"), anyMap())).thenReturn(new ArrayList<>());
         assertEquals(422, code(() -> service.assign(p("mode", "role", "roleCode", "keeper", "title", "a", "description", "b", "requestId", "abcdefghijklmnop1234"), "admin", 1L)));

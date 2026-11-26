@@ -13,6 +13,7 @@
         <result property="bizId"       column="biz_id"       />
         <result property="actorId"     column="actor_id"     />
         <result property="route"       column="route"        />
+        <result property="unreadCount" column="inbox_unread" />
         <result property="readFlag"    column="read_flag"    />
         <result property="readTime"    column="read_time"    />
         <result property="delFlag"     column="del_flag"     />
@@ -72,11 +73,114 @@
 
     <!-- One current, read-only ACL reused by all five recipient endpoints.
          Legacy mixed s-pairs are archived and always use the reception scope. -->
+    <sql id="hostRecruitmentNotice">
+            <if test="managerApplicationStores.size() > 0">
+              or ((kg_message.biz_type='application' or kg_message.biz_type='chat_conv') and exists (
+                select 1 from kg_application host_app join kg_job host_job on host_job.job_id=host_app.job_id
+                where host_app.del_flag='0'
+                and (host_job.job_type='volunteer' or (host_job.job_type in ('parttime','fulltime') and kg_message.biz_type='application' and kg_message.title='商家邀请查看报名'))
+                and host_app.store_id in
+                <foreach collection="managerApplicationStores" item="hostStore" open="(" separator="," close=")">#{hostStore}</foreach>
+                and ((kg_message.biz_type='application' and host_app.app_id=kg_message.biz_id)
+                  or (kg_message.biz_type='chat_conv' and exists(select 1 from kg_chat_conv host_chat where host_chat.conv_id=kg_message.biz_id
+                    and host_chat.source='volunteer_lead' and host_chat.source_id=host_app.app_id and host_chat.store_id=host_app.store_id)))))
+            </if>
+    </sql>
+    <sql id="fulfillmentWorkEndNotice">
+        <if test="selectedMessageStores != null and (selectedMessageRole == 'merchant' or selectedMessageRole == 'manager' or (selectedMessageRole == 'city_lead' and @com.ruoyi.kangaroo.ext.staff.RolePhase@isNew()))">
+          or (kg_message.biz_type='application' and kg_message.title in ('义工申请提前离职','商家申请协商提前结束','本段工作已结束','提前结束申请未获同意')
+            and exists (select 1 from kg_application end_app join kg_job end_job on end_job.job_id=end_app.job_id
+              join kg_store end_store on end_store.store_id=end_job.recruit_store_id
+              where end_app.app_id=kg_message.biz_id and end_app.del_flag='0' and end_job.job_type in ('volunteer','parttime','fulltime')
+                and end_store.status='0' and end_store.del_flag='0' and end_store.store_id in
+                <foreach collection="selectedMessageStores" item="endStoreId" open="(" separator="," close=")">#{endStoreId}</foreach>))
+        </if>
+    </sql>
+    <!-- 城市锚点与实际办理门店可以不同。门店参数由业务发送端填入，只按完整参数匹配。 -->
+    <sql id="addressedCityWork">
+        <if test="selectedMessageRole == 'city_lead' and @com.ruoyi.kangaroo.ext.staff.RolePhase@isNew() and cityWorkStores.size() > 0">
+          or (kg_message.mode='staff' and kg_message.biz_id is not null and exists (
+              select 1 from kg_store work_store where work_store.store_id in
+              <foreach collection="cityWorkStores" item="workId" open="(" separator="," close=")">#{workId}</foreach>
+              and work_store.status='0' and work_store.del_flag='0' and (
+                (kg_message.biz_type in ('job','activity','application','merchant_request','ops_daily','weekly_report','todo','stay_comment','stay_group_qr','resume_forward','insurance_policy')
+                 and concat('&amp;',substring_index(kg_message.route,'?',-1),'&amp;') like concat('%&amp;storeId=',work_store.store_id,'&amp;%'))
+                or (kg_message.biz_type='chat_conv' and exists(select 1 from kg_chat_conv vc join kg_chat_member seat on seat.conv_id=vc.conv_id
+                    where vc.conv_id=kg_message.biz_id and vc.store_id=work_store.store_id and vc.source='volunteer_lead'
+                    and seat.app_user_id=#{recipientId} and seat.role='store' and seat.left_time is null))
+              )))
+        </if>
+    </sql>
+    <!-- The original sender used merchant_request for these service-team activity links. -->
+    <sql id="serviceActivityReviewNotice">
+        (kg_message.mode='staff' and coalesce(kg_message.biz_type,'') in ('merchant_request','activity')
+         and coalesce(kg_message.title,'')='有商家活动待审核' and kg_message.biz_id is not null
+         and coalesce(kg_message.route,'') regexp concat('^/pages/staff/service-activities[?]storeId=[0-9]+&amp;id=',kg_message.biz_id,'$'))
+    </sql>
+    <!-- Only addressed workflow reminders may cross from a selected staff store to a merchant store. -->
+    <sql id="eligibleWorkflowReminder">
+      <if test="workflowCities.size() > 0">
+        or (
+          <if test="selectedMessageRole != 'manager'">
+            ((kg_message.biz_type='activity' or <include refid="serviceActivityReviewNotice"/>) and kg_message.title='有商家活动待审核' and exists(
+               select 1 from kg_activity work join kg_store target on target.store_id=work.store_id
+               where work.activity_id=kg_message.biz_id and work.source='merchant' and work.del_flag='0'
+                 and target.status='0' and target.del_flag='0' and coalesce(work.app_user_id,0)&lt;&gt;#{recipientId}
+                 and coalesce(work.update_by,'')&lt;&gt;concat('staff:',#{recipientId})
+                 and work.city in <foreach collection="workflowCities" item="town" open="(" separator="," close=")">#{town}</foreach>
+                 <include refid="workflowGrantAllows"><property name="targetColumn" value="work.store_id"/></include>))
+            or
+          </if>
+          (kg_message.biz_type='merchant_request' and kg_message.title=
+            <choose><when test="selectedMessageRole == 'manager'">'有商家需求待核实'</when><otherwise>'有商家需求转给你'</otherwise></choose>
+            and exists(select 1 from kg_merchant_request work where work.request_id=kg_message.biz_id and work.del_flag='0'
+              and work.city in <foreach collection="workflowCities" item="town" open="(" separator="," close=")">#{town}</foreach>
+              and coalesce(work.merchant_user_id,0)&lt;&gt;#{recipientId}
+              and (work.store_id is null or exists(select 1 from kg_store target where target.store_id=work.store_id and target.status='0' and target.del_flag='0'))
+              <include refid="workflowGrantAllows"><property name="targetColumn" value="work.store_id"/></include>)))
+      </if>
+    </sql>
+    <sql id="workflowGrantAllows">
+      and not exists(select 1 from kg_staff_grant block_grant where block_grant.app_user_id=#{recipientId}
+        and block_grant.store_id=${targetColumn} and not (block_grant.del_flag&lt;&gt;'2' and (
+          <choose><when test="selectedMessageRole == 'manager'">
+            block_grant.role_code='manager' and (block_grant.status='0' or (block_grant.status='1' and coalesce(block_grant.revoked_by,'')='system:manager_off'))
+          </when><otherwise>
+            (block_grant.status='0' and (block_grant.role_code='merchant_service' or (block_grant.role_code='keeper' and block_grant.also_service='1')))
+            or (block_grant.status='1' and block_grant.role_code='merchant_service' and coalesce(block_grant.revoked_by,'')='system:also_service_off')
+          </otherwise></choose>)))
+    </sql>
     <sql id="selectedMessageStore">
         <bind name="selectedMessageStores" value="@com.ruoyi.kangaroo.security.AppUserContext@messageStores()"/>
         <bind name="selectedMessageRole" value="@com.ruoyi.kangaroo.security.AppUserContext@messageRole()"/>
+        <bind name="cityWorkStores" value="@com.ruoyi.kangaroo.security.AppUserContext@insuranceStores('city_lead')"/>
+        <bind name="managerApplicationStores" value="@com.ruoyi.kangaroo.security.AppUserContext@messageRecruitmentStores()"/>
+        <bind name="workflowCities" value="@com.ruoyi.kangaroo.security.AppUserContext@workflowCities()"/>
+        <bind name="reportCityStores" value="@com.ruoyi.kangaroo.security.AppUserContext@reportStores('city_lead')"/>
+        <bind name="reportManagerStores" value="@com.ruoyi.kangaroo.security.AppUserContext@reportStores('manager')"/>
+        <!-- Keep service notices within their role, even if a different record or merchant identity also matches this store. -->
+        and (not <include refid="serviceActivityReviewNotice"/> <include refid="eligibleWorkflowReminder"/>)
+        <if test="@com.ruoyi.kangaroo.ext.staff.RolePhase@isNew()">
+          and (kg_message.mode&lt;&gt;'staff' or coalesce(kg_message.biz_type,'') not in ('daily_report','recruit_daily')
+            <if test="reportCityStores.size() > 0">
+              or exists(select 1 from kg_store report_store where report_store.store_id=kg_message.biz_id and report_store.status='0' and report_store.del_flag='0'
+                 and report_store.store_id in <foreach collection="reportCityStores" item="rs" open="(" separator="," close=")">#{rs}</foreach>)
+            </if>
+            <if test="reportManagerStores.size() > 0">
+              or (kg_message.biz_type='daily_report' and kg_message.route like '/pages/manage/daily?%'
+                and kg_message.biz_id in <foreach collection="reportManagerStores" item="rs" open="(" separator="," close=")">#{rs}</foreach>)
+            </if>)
+        </if>
+        <if test="selectedMessageRole == 'city_lead' and @com.ruoyi.kangaroo.ext.staff.RolePhase@isNew()">
+          and (kg_message.mode&lt;&gt;'staff' or coalesce(kg_message.biz_type,'') not in ('weekly_report','todo','stay_comment','stay_group_qr','resume_forward')
+               or coalesce(kg_message.route,'') not regexp '[?&amp;]storeId=[0-9]+' <include refid="addressedCityWork"/>)
+        </if>
         <if test="selectedMessageStores != null">
           and (kg_message.mode &lt;&gt; 'staff' or coalesce(kg_message.biz_type,'') not in ('chat_conv','application','online_submission','online_settlement','job','stay_order','merchant_request','activity','ops_daily','ops_monthly','ops_scope')
+            <include refid="eligibleWorkflowReminder"/>
+            <include refid="addressedCityWork"/>
+            <include refid="hostRecruitmentNotice"/>
+            <include refid="fulfillmentWorkEndNotice"/>
             or exists (select 1 from kg_store selected_store where selected_store.store_id in
               <foreach collection="selectedMessageStores" item="selectedId" open="(" separator="," close=")">#{selectedId}</foreach>
               and (
@@ -88,7 +192,15 @@
                 or (kg_message.biz_type='activity' and exists(select 1 from kg_activity scoped_event where scoped_event.activity_id=kg_message.biz_id and scoped_event.store_id=selected_store.store_id))
                 or (kg_message.biz_type='ops_daily' and exists(select 1 from kg_ops_daily scoped_report where scoped_report.report_id=kg_message.biz_id and json_contains(scoped_report.store_ids,cast(selected_store.store_id as json)) and ((scoped_report.owner_id=#{recipientId} and scoped_report.role_code=#{selectedMessageRole}) or #{selectedMessageRole}='city_lead')))
                 or (kg_message.biz_type='ops_monthly' and exists(select 1 from kg_ops_monthly scoped_month where scoped_month.summary_id=kg_message.biz_id and json_contains(scoped_month.store_ids,cast(selected_store.store_id as json)) and ((scoped_month.owner_id=#{recipientId} and scoped_month.role_code=#{selectedMessageRole}) or #{selectedMessageRole}='city_lead')))
-                or (kg_message.biz_type='ops_scope' and #{selectedMessageRole} in ('keeper','manager','city_lead') and kg_message.route like concat('%role=',#{selectedMessageRole}) and exists(select 1 from kg_city scoped_city where scoped_city.city_id=kg_message.biz_id and (scoped_city.name=selected_store.city or scoped_city.full_name=selected_store.city)))
+                or (kg_message.biz_type='ops_scope' and #{selectedMessageRole} in ('keeper','manager','city_lead')
+                    and exists(select 1 from kg_city scoped_city where scoped_city.city_id=kg_message.biz_id and (scoped_city.name=selected_store.city or scoped_city.full_name=selected_store.city))
+                    and (
+                      kg_message.route=concat('/pages/staff/operations?cityId=',kg_message.biz_id,'&amp;role=',#{selectedMessageRole})
+                      or (#{selectedMessageRole}='city_lead' and (
+                        kg_message.route regexp concat('^/pages/governance/mediation[?]mode=city&amp;overdue=1&amp;cityId=',kg_message.biz_id,'(&amp;dutyRole=(keeper|manager))?$')
+                        or kg_message.route regexp concat('^/pages/staff/operations[?]cityId=',kg_message.biz_id,'&amp;role=(keeper|manager)&amp;standIn=1&amp;storeId=[1-9][0-9]*$')
+                      ))
+                    ))
               )))
         </if>
     </sql>
@@ -138,8 +250,9 @@
     </sql>
     <sql id="currentInsuranceMessageAccess">
       <bind name="insuranceMerchantStores" value="@com.ruoyi.kangaroo.security.AppUserContext@messageMediationStores('merchant')"/>
-      <bind name="insuranceManagerStores" value="@com.ruoyi.kangaroo.security.AppUserContext@messageMediationStores('manager')"/>
-      and (kg_message.mode&lt;&gt;'staff' or coalesce(kg_message.biz_type,'') not in ('insurance_finance','insurance_policy') or (1=0
+      <bind name="insuranceManagerStores" value="@com.ruoyi.kangaroo.security.AppUserContext@messageInsuranceTaskStores('manager')"/>
+      <bind name="insuranceCityStores" value="@com.ruoyi.kangaroo.security.AppUserContext@messageInsuranceTaskStores('city_lead')"/>
+      and (kg_message.mode&lt;&gt;'staff' or coalesce(kg_message.biz_type,'') not in ('insurance_finance','insurance_policy','insurance_city_refund') or (1=0
       <if test="insuranceMerchantStores.size() > 0">
         or (kg_message.biz_type='insurance_finance' and exists(select 1 from kg_insurance_payment insurance_money where insurance_money.apply_id=kg_message.biz_id and insurance_money.payer_user_id=#{recipientId} and insurance_money.store_id in
           <foreach collection="insuranceMerchantStores" item="ims" open="(" separator="," close=")">#{ims}</foreach>))
@@ -147,10 +260,41 @@
       <if test="insuranceManagerStores.size() > 0">
         or (kg_message.biz_type='insurance_policy' and exists(select 1 from kg_insurance_apply insurance_case where insurance_case.apply_id=kg_message.biz_id and insurance_case.store_id in
           <foreach collection="insuranceManagerStores" item="ins" open="(" separator="," close=")">#{ins}</foreach>))
+      </if>
+      <if test="insuranceCityStores.size() > 0">
+        or ((kg_message.biz_type='insurance_city_refund'
+          <if test="@com.ruoyi.kangaroo.ext.staff.RolePhase@isNew()">or (kg_message.biz_type='insurance_policy' and kg_message.route like '%registrationRole=city_lead')</if>
+          ) and exists(select 1 from kg_insurance_apply insurance_case where insurance_case.apply_id=kg_message.biz_id and insurance_case.store_id in
+          <foreach collection="insuranceCityStores" item="ics" open="(" separator="," close=")">#{ics}</foreach>))
       </if>))
+    </sql>
+    <sql id="currentVolunteerExpiryAccess">
+        <bind name="expiryStores" value="@com.ruoyi.kangaroo.security.AppUserContext@volunteerExpiryStores()"/>
+        and (kg_message.mode&lt;&gt;'staff' or coalesce(kg_message.biz_type,'')&lt;&gt;'volunteer_expiry'
+        <if test="expiryStores.size() > 0">
+          <bind name="expiryCityAliases" value="@com.ruoyi.kangaroo.security.AppUserContext@expiryCityAliases()"/>
+          or exists(select 1 from kg_application expiry_app
+            join kg_job expiry_job on expiry_job.job_id=expiry_app.job_id and expiry_job.del_flag='0' and expiry_job.job_type='volunteer'
+            join kg_store expiry_host on expiry_host.store_id=coalesce(expiry_job.recruit_store_id,expiry_job.store_id)
+              and expiry_host.del_flag='0' and expiry_host.status='0'
+            join kg_store expiry_anchor on expiry_anchor.store_id in
+              <foreach collection="expiryStores" item="sid" open="(" separator="," close=")">#{sid}</foreach>
+              and expiry_anchor.del_flag='0' and expiry_anchor.status='0'
+            where expiry_app.app_id=kg_message.biz_id and expiry_app.del_flag='0' and (
+              (expiry_anchor.store_id in (expiry_app.store_id,expiry_job.recruit_store_id)
+                and kg_message.route=concat('/pages/staff/applications?appId=',expiry_app.app_id,'&amp;storeId=',expiry_anchor.store_id))
+              or (kg_message.route in (concat('/pages/staff/volunteers?storeId=',expiry_anchor.store_id),
+                         concat('/pages/staff/volunteers?storeId=',expiry_anchor.store_id,'&amp;tab=leaving&amp;focusAppId=',expiry_app.app_id))
+                and expiry_anchor.city not in ('','全国','不限','全部城市')
+                and (expiry_anchor.city=coalesce(nullif(expiry_job.city,''),expiry_host.city)
+                   <foreach collection="expiryCityAliases" item="pair">
+                     or (expiry_anchor.city=#{pair.anchorCity} and coalesce(nullif(expiry_job.city,''),expiry_host.city)=#{pair.jobCity})
+                   </foreach>))))
+        </if>)
     </sql>
     <sql id="currentChatReception">
         <include refid="selectedMessageStore"/>
+        <include refid="currentVolunteerExpiryAccess"/>
         <include refid="currentStayMessageAccess"/>
         <include refid="currentMediationMessageAccess"/>
         <include refid="currentInsuranceMessageAccess"/>
@@ -180,17 +324,21 @@
                 where regular.app_user_id=#{recipientId} and regular.role_code in ('manager','keeper','staff','merchant') and regular.status='0' and regular.del_flag='0')))
             or biz_type='chat_conv'
             <!-- 已由 currentStayMessageAccess 验证当前身份及门店；兼任线上专员不能遮掉合法 keeper 的旅居通知。 -->
-            or biz_type in ('stay_order','service_order')
+            or biz_type in ('stay_order','service_order','volunteer_expiry')
             or kg_message.route='/pages/staff/stay-orders' or kg_message.route like '/pages/staff/stay-orders?%'
+            <include refid="eligibleWorkflowReminder"/>
             or biz_type in ('grant','support_ticket','notice_reply','merchant_request','recruit_daily','ops_daily','ops_monthly','ops_scope')
+            <include refid="addressedCityWork"/>
             <!-- 管理员任务（2026-11-03 起可派给线上专员、商家服务人）只发给被派人本人，不含门店业务数据，放行；否则这两类账号收不到任务消息 -->
             or biz_type='staff_task'
             <!-- 小院评论（2026-10-31）只发给这家店的小院主理人（StaffSupport.notifyKeepers）。账号同时带专员授权时也要看得到，不然红点清不掉 -->
             or biz_type='stay_comment'
             <!-- 调解通知只含编号，发送时按城市范围排除关联人；打开工单再次校验当前权限。 -->
-            or biz_type in ('mediation','insurance_finance','insurance_policy')
+            or biz_type in ('mediation','insurance_finance','insurance_policy','insurance_city_refund')
             <!-- 采购报销（V66）的审核结果只发给提交人本人（小院主理人）。同上：账号同时带专员授权时也要看得到 -->
             or biz_type='reimburse'
+            <include refid="fulfillmentWorkEndNotice"/>
+            <include refid="hostRecruitmentNotice"/>
             <!-- 角色切换后（2026-10-30）城市负责人就是老主理人：经营日报、活动退款待审批、退款异常、钱包、生日礼物和荣誉申报要能看到。
                  只在切换后放行、只对账号上有城市负责人授权的放行：切换前纯城市负责人的可见范围和上一版相同（生日祝福这类切换前也会发给他），其他账号不变 -->
             or (biz_type in ('daily_report','activity_refund','refund_trouble','wallet','wallet_withdraw','birthday','gift_claim','appeal')
@@ -238,6 +386,20 @@
               <!-- 城市负责人顶上进过的会话（KgChatReception.steppingIn）：能不能进由接口按范围现算，这里只认他现在还是城市负责人 -->
               or (exists(select 1 from kg_role_switch switched where switched.id=1 and switched.phase='new')
                 and exists(select 1 from kg_staff_grant lead_seat where lead_seat.app_user_id=#{recipientId} and lead_seat.role_code='city_lead' and lead_seat.status='0' and lead_seat.del_flag='0')))
+        ) or exists(
+            select 1 from kg_chat_conv c
+            join kg_application a on a.app_id=c.source_id and a.store_id=c.store_id and a.del_flag='0'
+            join kg_chat_member am on am.conv_id=c.conv_id and am.app_user_id=a.app_user_id and am.role='member' and am.left_time is null
+            join kg_chat_member lm on lm.conv_id=c.conv_id and lm.role='store' and lm.left_time is null
+            join kg_app_user u on u.user_id=#{recipientId} and u.status='0' and u.del_flag='0'
+            where c.conv_id=kg_message.biz_id and c.conv_type='store' and c.source='volunteer_lead'
+            and c.pair_key=concat('vc:',a.app_id,':',lm.app_user_id,':u',a.app_user_id)
+            and ((kg_message.mode='user' and a.app_user_id=#{recipientId}) or
+                 (kg_message.mode='staff' and lm.app_user_id=#{recipientId}
+                  and (exists(select 1 from kg_staff_grant g where g.app_user_id=lm.app_user_id and g.role_code='manager' and g.status='0' and g.del_flag='0')
+                  <if test="@com.ruoyi.kangaroo.ext.staff.RolePhase@isNew() and cityWorkStores.size() > 0">
+                    or c.store_id in <foreach collection="cityWorkStores" item="vcStore" open="(" separator="," close=")">#{vcStore}</foreach>
+                  </if>)))
         ) or exists(
             select 1 from kg_chat_conv c join kg_chat_member cm on cm.conv_id=c.conv_id
             join kg_app_user cu on cu.user_id=cm.app_user_id and cu.status='0' and cu.del_flag='0'
@@ -288,7 +450,7 @@
         (case
             when category in ('comment','like') then category
             when mode='staff' and (category in ('apply','interview','contract','staff')
-                or (category='system' and coalesce(biz_type,'') like 'activity%')) then 'apply'
+                or (category='system' and coalesce(biz_type,'') like 'activity%' and not (biz_type='activity' and coalesce(title,'')='有商家活动待审核'))) then 'apply'
             when mode='staff' and category='order' then 'order'
             when category='system' and not (mode='user' and coalesce(biz_type,'') like 'activity%') then 'system'
             else 'main'
@@ -369,8 +531,10 @@
         order by create_time desc, msg_id desc limit 1
     </select>
 
+    <sql id="inboxUnread">case when read_flag='0' then coalesce(inbox_unread,1) else 0 end</sql>
+
     <select id="countUnread" resultType="int">
-        select count(1) from kg_message
+        select coalesce(sum(<include refid="inboxUnread"/>),0) from kg_message
         where recipient_id = #{recipientId} and mode = #{mode} and read_flag = '0' and del_flag = '0'
         <include refid="currentChatReception"/>
         <include refid="latestChatRow"/>
@@ -380,7 +544,7 @@
     <select id="countByCategory" resultType="java.util.Map">
         select category,
                count(1) as total,
-               sum(case when read_flag = '0' then 1 else 0 end) as unread
+               sum(<include refid="inboxUnread"/>) as unread
         from kg_message
         where recipient_id = #{recipientId} and mode = #{mode} and del_flag = '0'
         <include refid="currentChatReception"/>
@@ -395,7 +559,7 @@
          先在 kg_message 里筛出这一页（规则片段里引用的是 kg_message 本身），再连表，连表只作用于这一页的几十行。 -->
     <select id="selectAppMessagePage" resultMap="KgMessageResult">
         select x.msg_id, x.recipient_id, x.mode, x.category, x.title, x.content, x.biz_type, x.biz_id, x.actor_id,
-               x.route, x.read_flag, x.read_time, x.del_flag, x.create_time,
+               x.route, x.inbox_unread, x.read_flag, x.read_time, x.del_flag, x.create_time,
                <!-- 没填昵称时和社区作者一样写「用户{id}」 -->
                case when au.user_id is null then null
                     when au.nickname is null or au.nickname = '' then concat('用户', au.user_id)
@@ -416,7 +580,7 @@
                     else null end as quote
         from (
             select msg_id, recipient_id, mode, category, title, content, biz_type, biz_id, actor_id,
-                   route, read_flag, read_time, del_flag, create_time
+                   route, <include refid="inboxUnread"/> as inbox_unread, read_flag, read_time, del_flag, create_time
             from kg_message
             where recipient_id = #{recipientId} and mode = #{mode} and del_flag = '0'
             <include refid="currentChatReception"/>
@@ -437,9 +601,9 @@
 
     <!-- 消息页各组的总数与未读数：口径和列表、红点一样（同一套接待权限、会话只算最新一行、互动对象还在） -->
     <select id="countByBucket" resultType="java.util.Map">
-        select t.bucket, count(1) as total, sum(case when t.read_flag = '0' then 1 else 0 end) as unread
+        select t.bucket, count(1) as total, sum(t.unreadAmount) as unread
         from (
-            select <include refid="bucketOf"/> as bucket, read_flag
+            select <include refid="bucketOf"/> as bucket, <include refid="inboxUnread"/> as unreadAmount
             from kg_message
             where recipient_id = #{recipientId} and mode = #{mode} and del_flag = '0'
             <include refid="currentChatReception"/>

@@ -234,7 +234,7 @@ class KgStayCommentServiceTest
         rejects(422, "本平台", () -> svc.submit(6L, 7L, row("content", "x", "videos", Arrays.asList(row("url", VIDEO)), "portraitConfirmed", true)));
         when(videos.exists(VIDEO)).thenReturn(true);
         when(videos.sizeOf(VIDEO)).thenReturn(KgVideoUploads.MAX_BYTES + 1);
-        rejects(422, "50MB", () -> svc.submit(6L, 7L, row("content", "x", "videos", Arrays.asList(row("url", VIDEO)), "portraitConfirmed", true)));
+        rejects(422, "200MB", () -> svc.submit(6L, 7L, row("content", "x", "videos", Arrays.asList(row("url", VIDEO)), "portraitConfirmed", true)));
         when(videos.sizeOf(VIDEO)).thenReturn(KgVideoUploads.MAX_BYTES);
         rejects(422, "封面", () -> svc.submit(6L, 7L, row("content", "x", "videos", Arrays.asList(row("url", VIDEO, "cover", "http://x/a.png")), "portraitConfirmed", true)));
     }

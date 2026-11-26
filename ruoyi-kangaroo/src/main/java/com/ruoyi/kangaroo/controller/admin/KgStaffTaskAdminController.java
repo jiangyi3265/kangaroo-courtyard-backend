@@ -13,6 +13,14 @@ import com.ruoyi.kangaroo.ext.manage.KgStaffTaskService;
 @RestController @RequestMapping("/kangaroo/staff-task")
 public class KgStaffTaskAdminController {
     @Autowired private KgStaffTaskService tasks;
+    @Autowired private com.ruoyi.kangaroo.ext.manage.KgTaskService storeTasks;
+    @GetMapping("/store-reviews") @PreAuthorize("@ss.hasPermi('kangaroo:stafftask:audit') and @ss.hasPermi('kangaroo:taskassignee:list')")
+    public AjaxResult storeReviews(){return AjaxResult.success(storeTasks.headquartersQueue());}
+    @GetMapping("/store-reviews/count") @PreAuthorize("@ss.hasPermi('kangaroo:stafftask:audit') and @ss.hasPermi('kangaroo:taskassignee:list')")
+    public AjaxResult storeReviewCount(){return AjaxResult.success(storeTasks.headquartersQueue().size());}
+    @PostMapping("/store-reviews/{id}") @PreAuthorize("@ss.hasPermi('kangaroo:stafftask:audit') and @ss.hasPermi('kangaroo:taskassignee:list')")
+    @Log(title="总部门店任务验收",businessType=BusinessType.UPDATE)
+    public AjaxResult checkStore(@PathVariable Long id,@RequestBody Map<String,Object> body){return AjaxResult.success(storeTasks.headquartersCheck(id,body,SecurityUtils.getUsername()));}
     @GetMapping("/list") @PreAuthorize("@ss.hasPermi('kangaroo:stafftask:list')")
     public AjaxResult list(@RequestParam(required=false) String status,@RequestParam(required=false) String keyword,@RequestParam(required=false) Long batchId,
                            @RequestParam(required=false) String roleCode,@RequestParam(required=false) Integer pageNum){return AjaxResult.success(tasks.adminList(status,keyword,batchId,roleCode,pageNum));}

@@ -45,15 +45,17 @@ class KgPublicProfileTest {
     }
     @Test void organizerHistoryIsBoundedAndOmitsUnapprovedActivityStates() {
         KgActivityService s=new KgActivityService();ReflectionTestUtils.setField(s,"db",db);
+        KgCommunityFeature feature=mock(KgCommunityFeature.class);when(feature.enabled()).thenReturn(true);ReflectionTestUtils.setField(s,"communityFeature",feature);
         List<Map<String,Object>> all=new ArrayList<>();
         for(int i=1;i<=21;i++)all.add(p("activityId",(long)i,"source","user","status","open","title","活动","capacity",6,"signed",0));
         when(db.list(startsWith("select a.* from kg_activity a where a.app_user_id"),anyMap())).thenReturn(all);
         when(db.count(startsWith("select count(*) from kg_activity a"),anyMap())).thenReturn(45L);
         Map<String,Object> r=s.profileActivities(9L,2);assertEquals(20,((List<?>)r.get("rows")).size());assertEquals(true,r.get("hasMore"));assertEquals(45L,r.get("total"));
-        verify(db).list(argThat(q -> q.startsWith("select a.* from kg_activity a where a.app_user_id = :u") && q.contains("a.source = 'user'") && q.contains("a.del_flag = '0'") && q.contains("a.status in ('open','paused','closed','ended')") && !q.contains("'pending'") && !q.contains("'cancelled'")),argThat(ps -> ps.get("u").equals(9L) && ps.get("off").equals(20) && ps.get("size").equals(21)));
+        verify(db).list(argThat(q -> q.startsWith("select a.* from kg_activity a where a.app_user_id = :u") && q.contains("a.source = 'user'") && q.contains("a.del_flag = '0'") && q.contains("a.status in ('open','paused','closed')") && q.contains("interval 4 hour)) > now()") && !q.contains("'pending'") && !q.contains("'cancelled'")),argThat(ps -> ps.get("u").equals(9L) && ps.get("off").equals(20) && ps.get("size").equals(21)));
     }
     @Test void organizerTargetsUseUserOrStoreIdentifiers() {
         KgActivityService s=new KgActivityService();ReflectionTestUtils.setField(s,"db",db);
+        KgCommunityFeature feature=mock(KgCommunityFeature.class);when(feature.enabled()).thenReturn(true);ReflectionTestUtils.setField(s,"communityFeature",feature);
         Map<String,Object> a=p("activityId",88L,"source","user","appUserId",9L,"status","open","capacity",6,"signed",0);
         when(db.one(startsWith("select * from kg_activity"),anyMap())).thenReturn(a);
         when(db.one(startsWith("select avatar from kg_app_user"),anyMap())).thenReturn(p("avatar","/profile/a.jpg"));

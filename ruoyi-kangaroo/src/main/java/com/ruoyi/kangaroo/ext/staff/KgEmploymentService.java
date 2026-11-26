@@ -21,6 +21,7 @@ import com.ruoyi.kangaroo.service.IKgStaffGrantService;
 @Service
 public class KgEmploymentService {
     @Autowired private KgJdbc db;
+    @Autowired private com.ruoyi.kangaroo.service.IKgApplicationService applications;
     @Autowired private IKgStaffGrantService grants;
     @Autowired(required=false) private CityLeadScope cityLeads;
     @Autowired(required=false) private CityGrantScope cityGrants;
@@ -48,20 +49,38 @@ public class KgEmploymentService {
         return false;
     }
 
+    private boolean merchantOnly(Long uid, Long store) {
+        boolean merchant = false;
+        for (StaffGrantView g : grants.loadActiveGrantViews(uid)) {
+            if (!Objects.equals(store,g.getStoreId()) || !Boolean.TRUE.equals(g.getActive())) continue;
+            if ("merchant".equals(g.getRoleCode())) merchant = true;
+            else if (StaffPerms.allows(g.getRoleCode(),"jobs",StaffPerms.EDIT)) return false;
+        }
+        return merchant;
+    }
+
     /** Lock waits must not reuse a MyBatis session's earlier grant query result. */
     private boolean allowedNow(Long actor, Long store, String permission) {
         Map<String,Object> params = p("u",actor,"s",store);
         if (db.count("select count(*) from kg_app_user u join kg_store s on s.store_id=:s "
                 + "where u.user_id=:u and u.status='0' and u.del_flag='0' and s.status='0' and s.del_flag='0'",params) == 0) return false;
+        boolean merchant = false;
         for (Map<String,Object> row : db.list("select role_code from kg_staff_grant where app_user_id=:u "
                 + "and store_id=:s and status='0' and del_flag='0'",params)) {
             String role = str(row.get("roleCode"));
-            if (RolePhase.usable(role) && StaffPerms.allows(role,"jobs",permission)) return true;
+            if (!RolePhase.usable(role) || !StaffPerms.allows(role,"jobs",permission)) continue;
+            if (!"merchant".equals(role)) return true;
+            merchant = true;
         }
-        if (cityLeads != null && cityLeads.covers(actor,store) && StaffPerms.allows("city_lead","jobs",permission)) return true;
+        if (cityLeads != null && cityLeads.coversNow(actor,store) && StaffPerms.allows("city_lead","jobs",permission)) return true;
         // 按城市授权（本城门店按所选角色算；这家店有门店授权或撤销记录时 roleAt 为空，以门店授权为准）
-        String cityRole = cityGrants == null ? null : cityGrants.roleAt(actor,store);
-        return cityRole != null && StaffPerms.allows(cityRole,"jobs",permission);
+        String cityRole = cityGrants == null ? null : cityGrants.recruitmentRoleAt(actor,store);
+        if (cityRole != null && !"merchant".equals(cityRole) && StaffPerms.allows(cityRole,"jobs",permission)) return true;
+        if (merchant || ("merchant".equals(cityRole) && StaffPerms.allows(cityRole,"jobs",permission))) {
+            if (StaffPerms.EDIT.equals(permission)) throw new ServiceException("商家请在工作结束步骤发起协商，由义工确认",403);
+            return true;
+        }
+        return false;
     }
 
     private Map<String,Object> record(Long applicationId, boolean lock) {
@@ -85,7 +104,10 @@ public class KgEmploymentService {
 
     public Map<String,Object> detail(AppLoginUser actor, Long applicationId) {
         Map<String,Object> application = authorized(actor,applicationId,StaffPerms.VIEW,false);
-        return view(application,allowed(actor.getUserId(),KgJdbc.asLong(application.get("storeId")),StaffPerms.EDIT),actor.getUserId());
+        Long store=KgJdbc.asLong(application.get("storeId"));
+        boolean edit=allowed(actor.getUserId(),store,StaffPerms.EDIT) && !merchantOnly(actor.getUserId(),store)
+                && db.count("select count(*) from kg_work_end_request where app_id=:id and state in ('approved','pending')",p("id",applicationId)) == 0;
+        return view(application,edit,actor.getUserId());
     }
 
     public Map<String,Object> list(AppLoginUser actor, Long storeId, int page) {
@@ -103,7 +125,9 @@ public class KgEmploymentService {
 
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public Map<String,Object> save(AppLoginUser actor, Long applicationId, Map<String,Object> body) {
-        authorized(actor,applicationId,StaffPerms.EDIT,false);
+        Map<String,Object> before = authorized(actor,applicationId,StaffPerms.EDIT,false);
+        // 与入职采用同一用户锁，旧登记更正也不能让两份工作同时恢复在岗。
+        db.one("select user_id from kg_app_user where user_id=:u for update",p("u",before.get("appUserId")));
         String note = text(body,"note",5,180);
         String requestKey = text(body,"requestKey",8,64);
         require(body.containsKey("expectedOffboardTime"),"请刷新在岗状态后重试");
@@ -114,6 +138,8 @@ public class KgEmploymentService {
         if (Objects.equals(actor.getUserId(),KgJdbc.asLong(row.get("appUserId"))))
             throw new ServiceException("请由本店其他有权限的负责人登记本人在岗情况",403);
         if (!fresh) return view(row,true,actor.getUserId());
+        if (db.count("select count(*) from kg_work_end_request where app_id=:id and state in ('approved','pending')",p("id",applicationId)) > 0)
+            throw new ServiceException("请在工作结束步骤查看或处理当前申请",409);
         require(unfinished(row),"仅可登记已确认入职且尚未完成的经历");
         String expected = str(body.get("expectedOffboardTime"));
         String actual = str(row.get("offboardTime"));
@@ -125,6 +151,11 @@ public class KgEmploymentService {
         String normalized = departure == null ? "" : departure.toString().replace('T',' ');
         if (normalized.length() == 16) normalized += ":00";
         if (actual.equals(normalized)) return view(row,true,actor.getUserId());
+        if (departure == null) {
+            Long applicant = KgJdbc.asLong(row.get("appUserId"));
+            applications.requireAvailablePosition(applicant, applicationId, str(row.get("jobType")));
+            applications.closeOtherPendingPositions(applicant, applicationId);
+        }
         db.update("update kg_application set offboard_time=:t,offboard_by=:by,offboard_note=:n where app_id=:a",
                 p("t",departure,"by","staff:"+actor.getUserId(),"n",note,"a",applicationId));
         String action = departure == null ? "纠正离岗登记，确认仍在岗。" : "确认离岗 "+normalized+"。";

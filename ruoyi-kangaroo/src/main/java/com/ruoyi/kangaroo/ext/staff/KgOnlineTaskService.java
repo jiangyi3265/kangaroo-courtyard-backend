@@ -345,6 +345,7 @@ public class KgOnlineTaskService
         // 切换后线上任务付款归合作商家、商家服务人（登记入口也只有他们），新换工主理人进不了线上任务页，不再发给他
         boolean switched = RolePhase.isNew();
         List<Map<String, Object>> managers = db.list("select distinct app_user_id from kg_staff_grant where store_id = :s and " + (switched ? "role_code in ('merchant','merchant_service') " : "role_code = 'manager' ")
+                + (switched ? "and exists(select 1 from kg_app_user u where u.user_id=kg_staff_grant.app_user_id and u.status='0' and u.del_flag='0') " : "")
                 + "and status = '0' and del_flag = '0' and app_user_id <> :me", p("s", c.storeId, "me", c.uid()));
         // 本城按城市授权的同角色（合作商家的城市授权不展开，这里只会有商家服务人 / 老主理人）
         if (cityGrants != null)
@@ -358,14 +359,20 @@ public class KgOnlineTaskService
                 }
             }
         }
+        if (switched && managers.isEmpty()) {
+            managers = new ArrayList<>();
+            for (Long lead : support.coveredCityLeads(c.storeId))
+                if (!lead.equals(c.uid())) managers.add(p("appUserId",lead));
+        }
         String content = "专员 " + c.name() + " 提交了线上任务「" + str(b.get("title")).trim() + "」，佣金 ¥" + yuan(num(b.get("commissionFen"))) + " × "
                 + num(b.get("quota")) + " 人，平台审核通过后上线；" + (switched ? "验收后请线下付款并登记" : "验收后由你线下付款");
         String route = "/pages/staff/online-jobs?jobId=" + jobId + "&storeId=" + c.storeId;
         int sent = 0;
+        java.util.Set<Long> delivered = new java.util.HashSet<>();
         for (Map<String, Object> m : managers)
         {
             Long uid = KgJdbc.asLong(m.get("appUserId"));
-            if (uid != null)
+            if (uid != null && (!switched || delivered.add(uid)))
             {
                 support.notifyStaff(uid, "system", "专员提交了线上任务", content, "job", jobId, route);
                 sent++;

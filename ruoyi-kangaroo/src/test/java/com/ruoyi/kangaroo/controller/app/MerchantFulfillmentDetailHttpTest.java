@@ -78,11 +78,14 @@ class MerchantFulfillmentDetailHttpTest {
         mvc.perform(get("/app/staff/applications/90")).andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.storeId").value(10))
                 .andExpect(jsonPath("$.data.fulfillmentStoreId").value(20))
+                .andExpect(jsonPath("$.data.canViewWorkEnd").value(true))
                 .andExpect(jsonPath("$.data.arrival.note").value("已确认到店"))
                 .andExpect(jsonPath("$.data.canViewRecruitmentDetails").value(false))
                 .andExpect(jsonPath("$.data.canManage").value(false))
                 .andExpect(jsonPath("$.data.canAudit").value(false))
                 .andExpect(jsonPath("$.data.canForward").value(false))
+                .andExpect(jsonPath("$.data.canShareResume").value(false))
+                .andExpect(jsonPath("$.data.canNotifyRecruitManager").value(false))
                 .andExpect(jsonPath("$.data.canTag").value(false))
                 .andExpect(jsonPath("$.data.canReviewVolunteerContract").value(false));
         verifyNoInteractions(talents);
@@ -112,11 +115,28 @@ class MerchantFulfillmentDetailHttpTest {
         mvc.perform(get("/app/staff/applications/90")).andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.canViewRecruitmentDetails").value(true))
                 .andExpect(jsonPath("$.data.canManage").value(true))
-                .andExpect(jsonPath("$.data.canForward").value(true))
+                .andExpect(jsonPath("$.data.canForward").value(false))
+                .andExpect(jsonPath("$.data.canShareResume").value(false))
+                .andExpect(jsonPath("$.data.canNotifyRecruitManager").value(true))
+                .andExpect(jsonPath("$.data.canViewWorkEnd").value(false))
                 .andExpect(jsonPath("$.data.canReviewVolunteerContract").value(true))
                 .andExpect(jsonPath("$.data.canAudit").value(false));
         verify(talents).storeTags(10L,800L);
         verify(points).staffExtras(90L,"volunteer",true);
+    }
+
+    @Test void sharedRecruitmentManagerCanReadOriginalButOnlyDirectManagerCanShare() throws Exception {
+        grant(10L, "manager");
+        user.getStaffGrants().get(0).setSharedRecruitment(true);
+        mvc.perform(get("/app/staff/applications/90").servletPath("/app/staff/applications/90")).andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.canViewRecruitmentDetails").value(true))
+                .andExpect(jsonPath("$.data.canShareResume").value(false))
+                .andExpect(jsonPath("$.data.canForward").value(false))
+                .andExpect(jsonPath("$.data.canNotifyRecruitManager").value(false));
+        user.getStaffGrants().get(0).setSharedRecruitment(false);
+        mvc.perform(get("/app/staff/applications/90")).andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.canShareResume").value(true))
+                .andExpect(jsonPath("$.data.canForward").value(true));
     }
 
     @Test void unDelegatedApplicationCannotUseOtherStoreFallback() throws Exception {
@@ -127,7 +147,9 @@ class MerchantFulfillmentDetailHttpTest {
 
     @Test void ownApplicationStillHasNoRecruitmentOrContractApproval() throws Exception {
         grant(10L,"merchant"); app.setAppUserId(user.getUserId());
+        when(db.one(contains("select recruit_store_id from kg_job"),anyMap())).thenReturn(p("recruitStoreId",10L));
         mvc.perform(get("/app/staff/applications/90")).andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.canViewWorkEnd").value(false))
                 .andExpect(jsonPath("$.data.canManage").value(false))
                 .andExpect(jsonPath("$.data.canAudit").value(false))
                 .andExpect(jsonPath("$.data.canTag").value(false))

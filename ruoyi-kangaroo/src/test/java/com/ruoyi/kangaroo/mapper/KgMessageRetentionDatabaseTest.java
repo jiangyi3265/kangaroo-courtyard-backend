@@ -38,13 +38,15 @@ class KgMessageRetentionDatabaseTest {
           "kg_role_switch(id int,phase varchar(20))", "kg_job(job_id bigint,store_id bigint,job_type varchar(20),del_flag char(1))",
           "kg_application(app_id bigint,app_user_id bigint,job_id bigint,store_id bigint,del_flag char(1))",
           "kg_store(store_id bigint,status char(1),del_flag char(1))",
-          "kg_chat_conv(conv_id bigint,conv_type varchar(20),store_id bigint,activity_id bigint,pair_key varchar(100),source varchar(30))",
+          "kg_chat_conv(conv_id bigint,conv_type varchar(20),store_id bigint,activity_id bigint,pair_key varchar(100),source varchar(30),source_id bigint)",
           "kg_chat_member(conv_id bigint,app_user_id bigint,role varchar(20),left_time datetime)",
           "kg_chat_reception(store_id bigint,first_id bigint,second_id bigint)", "kg_activity(activity_id bigint,store_id bigint)",
           "kg_app_user(user_id bigint,status char(1),del_flag char(1),nickname varchar(50),avatar varchar(200))",
           "kg_post(post_id bigint,status varchar(20),del_flag char(1),images varchar(300),title varchar(100),content text)",
           "kg_post_comment(comment_id bigint,post_id bigint,status varchar(20),del_flag char(1),reply_user_id bigint,parent_id bigint,app_user_id bigint,content text)",
-          "kg_user_block(user_id bigint,blocked_id bigint)"
+          "kg_user_block(user_id bigint,blocked_id bigint)",
+          "kg_mediation_case(case_id bigint,user_id bigint,store_id bigint)",
+          "sys_config(config_key varchar(100) primary key,config_value varchar(100))"
         };
         for(String table:ddl) sql.execute("create table if not exists "+table);
         Configuration cfg=new Configuration(new Environment("test",new SpringManagedTransactionFactory(),ds));
@@ -58,21 +60,25 @@ class KgMessageRetentionDatabaseTest {
         service=(KgMessageServiceImpl)proxy.getProxy();
     }
     @BeforeEach void clean() {
-        for(String table:Arrays.asList("kg_message","kg_staff_grant","kg_chat_conv","kg_chat_member","kg_application")) sql.execute("delete from "+table);
+        for(String table:Arrays.asList("kg_message","kg_staff_grant","kg_chat_conv","kg_chat_member","kg_application","sys_config")) sql.execute("delete from "+table);
+        sql.update("insert into sys_config(config_key,config_value) values('kangaroo.private_chat.enabled','true')");
     }
     void add(long id,long user,String mode,String read,String age) {
         sql.update("insert into kg_message(msg_id,recipient_id,mode,category,title,read_flag,read_time,create_time) values(?,?,?,'interview','fixture',?,"+age+",date_sub(now(),interval 20 day))",id,user,mode,read);
     }
     List<Long> ids() { return mapper.selectAppMessagePage(7L,"user",null,"main",0,50).stream().map(KgMessage::getMsgId).collect(Collectors.toList()); }
-    @Test void hidesAt72HoursButRetainsUnreadRecentAndUnknownReadTime() {
-        add(1,7,"user","1","date_sub(now(),interval 3 day)");
+    @Test void oldReadHistoryRemainsInListsAndTotalsUntilManuallyDeleted() {
+        add(1,7,"user","1","date_sub(now(),interval 10 day)");
         add(2,7,"user","1","date_sub(now(),interval 71 hour)");
         add(3,7,"user","0","date_sub(now(),interval 10 day)");
         add(4,7,"user","1","null"); add(5,8,"user","0","null"); add(6,7,"staff","0","null");
+        assertEquals(Arrays.asList(4L,3L,2L,1L),ids());
+        assertEquals(4,mapper.selectAppMessages(7L,"user",null).size()); assertEquals(1,mapper.countUnread(7L,"user"));
+        assertEquals(4L,((Number)mapper.countByCategory(7L,"user").get(0).get("total")).longValue());
+        assertEquals(4L,((Number)mapper.countByBucket(7L,"user").get(0).get("total")).longValue());
+        assertEquals(1,service.deleteOwnMessage(1L,7L,"user"));
         assertEquals(Arrays.asList(4L,3L,2L),ids());
-        assertEquals(3,mapper.selectAppMessages(7L,"user",null).size()); assertEquals(1,mapper.countUnread(7L,"user"));
-        assertEquals(3L,((Number)mapper.countByCategory(7L,"user").get(0).get("total")).longValue());
-        assertEquals(3L,((Number)mapper.countByBucket(7L,"user").get(0).get("total")).longValue());
+        assertEquals(1,mapper.countUnread(7L,"user"));
         assertEquals(6,sql.queryForObject("select count(*) from kg_message",Integer.class));
     }
     @Test void repeatedReadDoesNotRestartClockAndLegacyReadGetsFirstKnownTime() {
@@ -104,12 +110,13 @@ class KgMessageRetentionDatabaseTest {
         ReflectionTestUtils.invokeMethod(chats,"upsertConvNotice",7L,conv,"member","new chat","hello",true);
         assertEquals(1,ids().size()); assertTrue(ids().get(0)>3); assertEquals(1,mapper.countUnread(7L,"user"));
     }
-    @Test void expiredLatestChatDoesNotRevealHistoricalSummary() {
+    @Test void oldReadChatKeepsOnlyTheLatestConversationSummary() {
         sql.execute("insert into kg_chat_conv(conv_id,conv_type) values(91,'direct')");
         sql.execute("insert into kg_chat_member(conv_id,app_user_id,role) values(91,7,'member')");
         add(1,7,"user","1","now()"); add(2,7,"user","1","date_sub(now(),interval 4 day)");
         sql.execute("update kg_message set category='chat',biz_type='chat_conv',biz_id=91");
-        assertTrue(ids().isEmpty());
+        assertEquals(Arrays.asList(2L),ids());
+        assertEquals(0,mapper.countUnread(7L,"user"));
         sql.execute("update kg_message set read_flag='0',read_time=null,create_time=now() where msg_id=2");
         assertEquals(Arrays.asList(2L),ids());
     }

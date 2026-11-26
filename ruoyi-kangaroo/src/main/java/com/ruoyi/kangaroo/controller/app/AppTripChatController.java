@@ -116,6 +116,10 @@ public class AppTripChatController
     {
         Long me = AppUserContext.getUserId();
         String type = s(body, "type");
+        if ("volunteer_lead".equals(type))
+        {
+            return AjaxResult.success(chats.openStore(me, KgJdbc.asLong(body.get("appId")), true));
+        }
         if ("store".equals(type))
         {
             return AjaxResult.success(chats.openStore(me, KgJdbc.asLong(body.get("appId"))));

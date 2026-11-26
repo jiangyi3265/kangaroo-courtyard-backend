@@ -13,7 +13,7 @@ public class PartyEngine {
  public static boolean property(int pos){return pos>=0&&pos<20&&pos%5!=0&&pos!=2&&pos!=8&&pos!=12&&pos!=18;}
  public PartyRoom create(String code,long uid,String name,String mode,long now){
   if(!Arrays.asList("monopoly","dice").contains(mode))throw new ServiceException("玩法不存在",422);
-  PartyRoom r=new PartyRoom();r.code=code;r.mode=mode;r.host=uid;add(r,uid,name);return r;
+  PartyRoom r=new PartyRoom();r.code=code;r.createdAt=now;r.mode=mode;r.host=uid;add(r,uid,name);return r;
  }
  private void add(PartyRoom r,long uid,String name){PartyRoom.Player x=new PartyRoom.Player();x.id=uid;x.name=name==null||name.trim().isEmpty()?"袋鼠玩家":name.substring(0,Math.min(30,name.length()));r.players.add(x);}
  public PartyRoom.Player member(PartyRoom r,long uid){for(PartyRoom.Player x:r.players)if(x.id==uid)return x;return null;}
@@ -82,12 +82,17 @@ public class PartyEngine {
   }
   r.receipts.add(receipt);if(r.receipts.size()>2000)r.receipts.remove(r.receipts.iterator().next());
  }
+ boolean canChat(PartyRoom room, PartyRoom.Player player) {
+  return "monopoly".equals(room.mode) && !"closed".equals(room.phase) && player != null && !player.left;
+ }
+ String voiceToken(PartyRoom room) { return room.code + ":" + room.createdAt; }
  public Map<String,Object> view(PartyRoom r,Long uid,long now){
   List<Map<String,Object>> people=new ArrayList<>();PartyRoom.Player me=uid==null?null:member(r,uid);
   for(int i=0;i<r.players.size();i++){PartyRoom.Player x=r.players.get(i);people.add(p("seat",i+1,"name",x.name,"position",x.position,"money",x.money,"assets",assets(r,x),"score",x.score,"out",x.out));}
   List<Map<String,Object>> board=new ArrayList<>();for(int i=0;i<20;i++){Long owner=r.owners.get(i);board.add(p("index",i,"name",TILES[i],"price",price(i),"rent",price(i)/5,"ownerSeat",owner==null?0:r.players.indexOf(member(r,owner))+1));}
   boolean turn=me!=null&&!me.out&&"playing".equals(r.phase)&&r.players.get(r.current)==me;
   return p("code",r.code,"mode",r.mode,"phase",r.phase,"version",r.version,"serverTime",now,"phaseToken",token(r),"deadline",r.deadline,"round",r.round,"diceCount",r.diceCount,"dice",r.dice,"rolled",r.rolled,"currentSeat",r.current+1,
-   "me",me==null?null:p("seat",r.players.indexOf(me)+1,"host",me.id==r.host,"out",me.out),"canRoll",turn&&!r.rolled,"canEnd",turn&&r.rolled,"canBuy",turn&&r.rolled&&property(me.position)&&!r.owners.containsKey(me.position)&&me.money>=price(me.position),"players",people,"board",board,"events",me==null?Collections.emptyList():r.events);
+   "voiceToken",canChat(r,me)?voiceToken(r):null,"messages",canChat(r,me)?r.messages:Collections.emptyList(),
+   "me",me==null?null:p("userId",me.id,"canChat",canChat(r,me),"seat",r.players.indexOf(me)+1,"host",me.id==r.host,"out",me.out),"canRoll",turn&&!r.rolled,"canEnd",turn&&r.rolled,"canBuy",turn&&r.rolled&&property(me.position)&&!r.owners.containsKey(me.position)&&me.money>=price(me.position),"players",people,"board",board,"events",me==null?Collections.emptyList():r.events);
  }
 }

@@ -1,13 +1,19 @@
 package com.ruoyi.web.controller.system;
 
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import com.ruoyi.common.constant.Constants;
 import com.ruoyi.common.core.domain.AjaxResult;
 import com.ruoyi.common.core.domain.entity.SysMenu;
@@ -46,6 +52,10 @@ public class SysLoginController
 
     @Autowired
     private ISysConfigService configService;
+
+    @Autowired
+    @Qualifier("requestMappingHandlerMapping")
+    private ObjectProvider<RequestMappingHandlerMapping> handlerMapping;
 
     /**
      * 登录方法
@@ -87,9 +97,33 @@ public class SysLoginController
         ajax.put("user", user);
         ajax.put("roles", roles);
         ajax.put("permissions", permissions);
+        ajax.put("adminFeatures", adminFeatures());
         ajax.put("isDefaultModifyPwd", initPasswordIsModify(user.getPwdUpdateDate()));
         ajax.put("isPasswordExpired", passwordIsExpiration(user.getPwdUpdateDate()));
         return ajax;
+    }
+
+    private Set<String> adminFeatures()
+    {
+        // The admin shell and business module can be released separately.
+        Set<String> paths = new HashSet<>();
+        for (RequestMappingInfo route : handlerMapping.getObject().getHandlerMethods().keySet())
+        {
+            if (route.getMethodsCondition().getMethods().contains(RequestMethod.GET))
+            {
+                paths.addAll(route.getPatternValues());
+            }
+        }
+        Set<String> features = new HashSet<>();
+        if (paths.contains("/kangaroo/insurance-finance/headquarters-count"))
+        {
+            features.add("insuranceRefundCount");
+        }
+        if (paths.contains("/kangaroo/staff-task/store-reviews") && paths.contains("/kangaroo/staff-task/store-reviews/count"))
+        {
+            features.add("storeTaskReview");
+        }
+        return features;
     }
 
     /**

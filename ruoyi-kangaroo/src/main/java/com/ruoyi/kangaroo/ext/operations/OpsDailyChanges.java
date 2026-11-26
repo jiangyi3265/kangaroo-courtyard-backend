@@ -34,6 +34,6 @@ public class OpsDailyChanges {
         return daily.adminGet(id);
     }
     public List<Map<String,Object>> history(long id){daily.adminGet(id);return rows(id);}
-    public List<Map<String,Object>> forUser(long uid,long id){daily.get(uid,id);return rows(id);}
+    public List<Map<String,Object>> forUser(long uid,long id){daily.read(uid,id);return rows(id);}
     private List<Map<String,Object>> rows(long id){return db.list("select change_id,operator_name,reason,from_revision,to_revision,before_json,after_json,form_json,create_time from kg_ops_daily_change where report_id=:id order by change_id desc limit 100",p("id",id));}
 }

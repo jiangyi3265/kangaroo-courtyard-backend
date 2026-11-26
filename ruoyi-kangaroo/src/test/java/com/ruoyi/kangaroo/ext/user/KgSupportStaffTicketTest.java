@@ -32,6 +32,7 @@ class KgSupportStaffTicketTest
     {
         ReflectionTestUtils.setField(service, "db", db);
         ReflectionTestUtils.setField(service, "support", notifications);
+        ReflectionTestUtils.setField(service, "limiter", mock(com.ruoyi.kangaroo.security.AppRateLimiter.class));
         ReflectionTestUtils.setField(service, "home", home);
         when(db.one(contains("from kg_app_user"), anyMap())).thenReturn(p("status", "0", "delFlag", "0"));
         when(db.insert(eq("kg_support_ticket"), anyMap())).thenReturn(30L);
@@ -170,7 +171,7 @@ class KgSupportStaffTicketTest
     {
         when(home.jobsOfTypes(anyString(), anyList(), anyInt())).thenReturn(Collections.<Map<String, Object>>emptyList());
         Map<String, Object> a = service.ask(null, "home", "附近换工", "大理", null);
-        assertEquals("当前城市暂时没有招募中的换工换宿，可以订阅新机会。", a.get("text"));
+        assertEquals("当前城市暂时没有招募中的换工，可以订阅新机会。", a.get("text"));
         verify(home).jobsOfTypes("大理", Collections.singletonList("volunteer"), 3);
     }
 
@@ -201,11 +202,13 @@ class KgSupportStaffTicketTest
     void stayReasonHasNoTrailingCommaWhenAreaIsBlank()
     {
         KgHomeService realHome = new KgHomeService();
+        when(db.one(contains("from sys_config"), eq(p("k","kangaroo.recruitment.enabled")))).thenReturn(p("configValue","true"));
         KgCityService cities = mock(KgCityService.class);
         when(cities.businessCity("大理")).thenReturn("大理");
         ReflectionTestUtils.setField(realHome, "db", db);
         ReflectionTestUtils.setField(realHome, "cities", cities);
-        when(db.list(contains("from kg_stay s where s.city"), anyMap())).thenReturn(Arrays.asList(
+        when(db.one(contains("from sys_config"), eq(p("k",com.ruoyi.kangaroo.ext.community.KgCommunityFeature.STAY_KEY)))).thenReturn(p("configValue","true"));
+        when(db.list(contains("from kg_stay s left join kg_store"), anyMap())).thenReturn(Arrays.asList(
                 p("stayId", 1L, "stayName", "空区域", "cover", "", "area", "", "city", "大理", "price", 10000L),
                 p("stayId", 2L, "stayName", "有区域", "cover", "", "area", " 古城 ", "city", "大理", "price", 10000L)));
         Map<String, Object> res = realHome.match(null, p("text", "想住一周", "city", "大理", "people", 4));

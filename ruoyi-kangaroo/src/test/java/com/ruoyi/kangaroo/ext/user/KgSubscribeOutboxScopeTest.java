@@ -46,7 +46,7 @@ class KgSubscribeOutboxScopeTest
         when(visibility.authorizedScope(1L,77L,"staff")).thenReturn(scope);
         Map<String,Object> work=outbox.claim(1L);
         String page=(String)work.get("page");
-        assertTrue(page.startsWith("pages/profile/subscription-message?id=77&mode=staff&scope=service-city%3A"));
+        assertTrue(page.startsWith("pages/messages/index?subscriptionId=77&mode=staff&scope=service-city%3A"));
         assertEquals(3,page.substring(page.indexOf('?')+1).split("&").length);
         assertFalse(page.contains("#"));
         assertEquals(scope,URLDecoder.decode(page.substring(page.indexOf("&scope=")+7),"UTF-8"));

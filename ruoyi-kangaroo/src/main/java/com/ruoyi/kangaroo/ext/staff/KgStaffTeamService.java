@@ -54,6 +54,7 @@ public class KgStaffTeamService
     /** 工作台待办数（换工主理人待核实、商家服务人待接手）；单测没注入时不给这几个数 */
     @Autowired(required = false)
     private KgMerchantRequestService merchantRequests;
+    @Autowired private MerchantReminderCities reminderCities;
 
     static String opTypeLabel(String t)
     {
@@ -61,12 +62,7 @@ public class KgStaffTeamService
         {
             return "代运营";
         }
-        if ("franchise".equals(t))
-        {
-            return "加盟";
-        }
-        // 2026-11-03 主人：来源类型加「合作」（V70）
-        if ("partner".equals(t))
+        if ("franchise".equals(t) || "partner".equals(t))
         {
             return "合作";
         }
@@ -91,13 +87,14 @@ public class KgStaffTeamService
         out.put("storeCount", c.me.getStaffGrants().size());
         // 和员工身份消息中心同一个口径（带 KgMessageMapper 的可见范围）：之前直接数 kg_message，线上任务专员账号看不到的消息也算进来，
         // 业务页红点挂着、消息中心却是「暂无消息」，全部已读也清不掉
+        if(reminderCities!=null) reminderCities.attach();
         out.put("unread", messages.countUnread(c.uid(), "staff"));
         out.put("isManager", StaffRole.MANAGER.equals(c.role) || (RolePhase.isNew() && StaffRole.CITY_LEAD.equals(c.role)));
         // 这家店的小院主理人是否兼任商家服务人（kg_staff_grant.also_service）：工作台多出商家需求、线上任务概况
         out.put("alsoService", KgMerchantRequestService.alsoService(c));
         // 业务页「周报管理」入口的文字：换工主理人进去是换工招募情况周报
         out.put("weeklyEntryLabel", StaffRole.MANAGER.equals(c.role) ? "招募周报" : "周报管理");
-        if (merchantRequests != null)
+        if (!c.sharedRecruitment && merchantRequests != null)
         {
             out.putAll(merchantRequests.hubCounts(c));
         }

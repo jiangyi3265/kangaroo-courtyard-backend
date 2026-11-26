@@ -17,6 +17,8 @@ import com.ruoyi.kangaroo.ext.ExtField;
 @Component
 public class KgUserModule implements ExtEntityContributor
 {
+    @org.springframework.beans.factory.annotation.Autowired private com.ruoyi.kangaroo.ext.community.KgChatReception reception;
+
     @Override
     public List<ExtEntity> entities()
     {
@@ -36,6 +38,7 @@ public class KgUserModule implements ExtEntityContributor
                 .field(ExtField.of("hot", "热门", "select").options("1:是,0:否").search("eq"))
                 .field(ExtField.of("sort", "排序", "int").range(0L, 9999L))
                 .field(ExtField.of("status", "状态", "select").options("0:启用,1:停用").search("eq"))
+                .field(ExtField.of("coordinatorUserId", "换工联系人账号ID", "int").range(1L, Long.MAX_VALUE).hideInList())
                 .field(ExtField.of("coordinatorName", "负责人称呼", "text").max(32).hideInList())
                 .field(ExtField.of("coordinatorAvatar", "负责人头像", "image").max(500).hideInList())
                 .field(ExtField.of("coordinatorIntro", "负责人简介", "textarea").max(240).hideInList())
@@ -46,6 +49,9 @@ public class KgUserModule implements ExtEntityContributor
                 .field(ExtField.of("regionGroupExpire", "地区群码有效期至", "date").hideInList())
                 .field(ExtField.of("regionGroupNote", "地区群入群说明", "textarea").max(240).hideInList())
                 .validate((cols, creating) -> {
+                    if (cols.get("coordinator_user_id") != null) {
+                        reception.validateVolunteerContact(com.ruoyi.kangaroo.ext.KgJdbc.asLong(cols.get("coordinator_user_id")), String.valueOf(cols.get("name")));
+                    }
                     KgRegionGroupService.validate(cols);
                     KgCampService.validate(cols);
                     Object avatar = cols.get("coordinator_avatar");

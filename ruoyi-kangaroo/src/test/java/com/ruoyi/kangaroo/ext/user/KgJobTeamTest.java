@@ -11,6 +11,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.kangaroo.domain.KgJob;
 import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.community.KgCommunityFeature;
 import com.ruoyi.kangaroo.mapper.KgJobMapper;
 
 class KgJobTeamTest
@@ -28,6 +29,8 @@ class KgJobTeamTest
         job.setJobType("volunteer"); job.setStatus("published");
         job.setHeadcount(2); job.setHiredCount(0); job.setReservedCount(1);
         when(jobs.selectKgJobByJobId(7L)).thenReturn(job);
+        when(db.one(startsWith("select config_value from sys_config"), eq(p("k",KgCommunityFeature.PRIVATE_KEY))))
+                .thenReturn(p("configValue","true"));
         when(db.one(startsWith("select store_name from kg_store"), anyMap())).thenReturn(p("storeName", "测试小院"));
     }
 
@@ -62,7 +65,8 @@ class KgJobTeamTest
             job.setStatus(status);
             assertEquals(Integer.valueOf(404),assertThrows(ServiceException.class,()->service.team(null,7L)).getCode());
         }
-        verifyNoInteractions(db);
+        verify(db,never()).list(anyString(),anyMap());
+        verify(db,never()).one(startsWith("select store_name"),anyMap());
     }
 
     @Test void missingJobsAndDisabledStoresRemainPrivate()
@@ -79,5 +83,12 @@ class KgJobTeamTest
         job.setStatus("paused");
         service.team(null,7L);
         verify(db,never()).update(anyString(),anyMap());
+    }
+
+    @Test void leavingAfterJobIsTakenDownStillHidesMembershipAndReturnsNoJobData()
+    {
+        job.setStatus("closed");
+        assertEquals(p("joined",false), service.joinTeam(12L,7L,false));
+        verify(db).update(startsWith("update kg_team_member"),eq(p("j",7L,"u",12L)));
     }
 }

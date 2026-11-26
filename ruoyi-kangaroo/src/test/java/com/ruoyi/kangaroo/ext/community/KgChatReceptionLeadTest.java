@@ -159,10 +159,45 @@ class KgChatReceptionLeadTest
     }
 
     @Test
+    void designatedCityContactAndChatFollowTheSameActiveAssignment()
+    {
+        KgJdbc db = mock(KgJdbc.class);
+        KgChatReception service = reception(db);
+        com.ruoyi.kangaroo.ext.user.KgCityService cities = mock(com.ruoyi.kangaroo.ext.user.KgCityService.class);
+        ReflectionTestUtils.setField(service,"cities",cities);
+        when(cities.jobCity(anyString())).thenAnswer(i -> ((String)i.getArgument(0)).replace("岛",""));
+        when(db.one(contains("coalesce(nullif(j.city"),anyMap())).thenReturn(p("city","平潭岛"));
+        when(db.one(contains("select coordinator_user_id"),anyMap())).thenReturn(p("coordinatorUserId",22L));
+        when(db.count(contains("job_type='volunteer'"),anyMap())).thenReturn(1L);
+        Map<String,Object> host = seat(22,"manager","platform","指定主理人");
+        host.put("city","平潭");
+        when(db.list(contains("and g.app_user_id=:uid"),eq(p("uid",22L)))).thenReturn(Collections.singletonList(host));
+        assertEquals(22L,service.volunteerContact(1L,99L));
+        assertEquals(22L,service.volunteerContact(2L,100L));
+        assertEquals(true,service.offlineLead(2L,8L,100L).get("designated"));
+        assertEquals("service",service.offlineLead(2L,22L,100L).get("kind"));
+        assertThrows(com.ruoyi.common.exception.ServiceException.class,()->service.validateVolunteerContact(22L,"大连"));
+        service.validateVolunteerContact(22L,"平潭岛");
+        verify(db, atLeastOnce()).list(contains("coalesce(g.granted_by,'')='system:merchant_request'"), eq(p("uid",22L)));
+        Map<String,Object> chat = p("source","volunteer_lead","sourceId",77L,"storeId",2L,"pairKey","vc:77:22:u8","convType","store");
+        when(db.one(contains("select job_id from kg_application"),anyMap())).thenReturn(p("jobId",100L));
+        assertEquals(8L,KgChatReception.applicant(chat));
+        assertEquals(Arrays.asList(22L),service.seats(chat));
+        chat.put("pairKey","vc:77:44:u8");
+        assertTrue(service.seats(chat).isEmpty(),"原联系人不能继续接收或读取新消息");
+        when(db.list(contains("and g.app_user_id=:uid"),anyMap())).thenReturn(Collections.emptyList());
+        assertNull(service.volunteerContact(2L,100L),"停用的指定账号不会换成另一个人");
+    }
+
+    @Test
     void noStoreNoQuery()
     {
         KgJdbc db = mock(KgJdbc.class);
         assertEquals("service", reception(db).offlineLead(null, 8L, 12L).get("kind"));
         verifyNoInteractions(db);
+    }
+    @Test void volunteerConversationTitleUsesSelectedRoleAndName() {
+        assertEquals("城市负责人 · 阿甲",KgChatService.volunteerTitle(KgJdbc.p("roleCode","city_lead","nickname","阿甲")));
+        assertEquals("换工主理人 · 用户22",KgChatService.volunteerTitle(KgJdbc.p("roleCode","manager","appUserId",22L)));
     }
 }

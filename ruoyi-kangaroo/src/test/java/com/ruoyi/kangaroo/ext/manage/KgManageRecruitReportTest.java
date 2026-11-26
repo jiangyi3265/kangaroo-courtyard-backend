@@ -313,15 +313,17 @@ class KgManageRecruitReportTest
     }
 
     @Test
-    void nobodyToSendRecruitReportToIsAClearError()
+    void soleLeadKeepsReportOnFileWithoutSending()
     {
         managerOnStore1();
         when(db.list(contains("g.role_code = 'manager' and u.status"), anyMap())).thenReturn(new ArrayList<Map<String, Object>>());
         Map<String, Object> d = service.daily(1L, null);
         assertEquals(Collections.emptyList(), d.get("managers"));
         assertEquals("none", d.get("recipientKind"));
-        ServiceException e = assertThrows(ServiceException.class, () -> service.dailySend(1L, null));
-        assertEquals(422, e.getCode());
+        when(requests.cityLeadIds(1L)).thenReturn(Collections.singletonList(ME));
+        Map<String,Object> result = service.dailySend(1L, null);
+        assertEquals(0, result.get("sent"));
+        assertEquals("已留档，目前没有其他收件人", result.get("message"));
         verify(support, never()).notifyStaff(anyLong(), anyString(), anyString(), anyString(), anyString(), anyLong(), any());
     }
 

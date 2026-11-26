@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.*;
 
 import com.ruoyi.common.core.domain.AjaxResult;
 import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.community.CommentIpRegion;
 import com.ruoyi.kangaroo.ext.community.KgCommunityGuard;
 import com.ruoyi.kangaroo.ext.community.KgPostService;
 import com.ruoyi.kangaroo.security.AppAuth;
@@ -67,9 +68,18 @@ public class AppCommunityController
 
     @AppAuth(required = false)
     @GetMapping("/posts/{id}/comments")
-    public AjaxResult comments(@PathVariable Long id, @RequestParam(required = false) String sort)
+    public AjaxResult comments(@PathVariable Long id, @RequestParam(required = false) String sort,
+            @RequestParam(required = false) Integer size, @RequestParam(required = false) Long before,
+            @RequestParam(required = false) Long beforeLikes)
     {
-        return AjaxResult.success(posts.comments(id, AppUserContext.currentUserId(), sort));
+        return AjaxResult.success(posts.comments(id, AppUserContext.currentUserId(), sort, size, before, beforeLikes));
+    }
+
+    @AppAuth(required = false)
+    @GetMapping("/posts/{id}/comments/{parent}/replies")
+    public AjaxResult replies(@PathVariable Long id, @PathVariable Long parent, @RequestParam(defaultValue="0") long after)
+    {
+        return AjaxResult.success(posts.commentReplies(id, parent, AppUserContext.currentUserId(), after));
     }
 
     @AppAuth
@@ -78,7 +88,8 @@ public class AppCommunityController
     {
         Long me = AppUserContext.getUserId();
         limiter.check("community:comment", String.valueOf(me), 30, 600, "评论太频繁了，稍后再试");
-        return AjaxResult.success(posts.comment(id, me, KgJdbc.asLong(body.get("parentId")), s(body, "content"), body.get("images")));
+        return AjaxResult.success(posts.comment(id, me, KgJdbc.asLong(body.get("parentId")), s(body, "content"),
+                body.get("images"), CommentIpRegion.fromRequest(request)));
     }
 
     @AppAuth
@@ -215,9 +226,10 @@ public class AppCommunityController
 
     @AppAuth
     @GetMapping("/posts/mine")
-    public AjaxResult mine(@RequestParam(required = false) Integer page)
+    public AjaxResult mine(@RequestParam(required = false) Integer page, @RequestParam(required = false) String kind,
+            @RequestParam(required = false) Long beforePostId)
     {
-        return AjaxResult.success(posts.mine(AppUserContext.getUserId(), page));
+        return AjaxResult.success(posts.mine(AppUserContext.getUserId(), page, kind, beforePostId));
     }
 
     @AppAuth

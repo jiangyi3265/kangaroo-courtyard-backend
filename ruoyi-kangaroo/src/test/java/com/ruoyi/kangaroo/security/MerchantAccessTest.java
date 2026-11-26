@@ -42,7 +42,10 @@ class MerchantAccessTest {
         assertTrue(StaffRole.exists("merchant"));assertTrue(StaffPerms.allows("merchant","jobs","edit"));
         assertTrue(StaffPerms.allows("merchant","online","edit"));
         for(String item:List.of("jobs","rooms","activities"))assertFalse(StaffPerms.allows("merchant",item,"audit"));
-        for(String item:List.of("finance","dispatch","dashboard","insurance"))assertFalse(StaffPerms.allows("merchant",item,"view"));
+        for(String item:List.of("finance","dispatch","dashboard"))assertFalse(StaffPerms.allows("merchant",item,"view"));
+        assertTrue(StaffPerms.allows("merchant","insurance","view"));
+        assertTrue(StaffPerms.allows("merchant","insurance","edit"));
+        for(String action:List.of("audit","pay","export"))assertFalse(StaffPerms.allows("merchant","insurance",action));
         assertFalse(StaffPerms.allows("merchant","online","pay"));
     }
     @Test void merchantCanReachInterviewSlotEndpoints()throws Exception{

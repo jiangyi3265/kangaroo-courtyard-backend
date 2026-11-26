@@ -631,19 +631,25 @@ public class KgStayCommentService implements KgReportHandler
         Long author = KgJdbc.asLong(c.get("appUserId"));
         String route = route(c.get("stayId"));
         support.notifyUser(author, MessageCategory.SYSTEM, "你的小院评论已通过审核", quote(c), TYPE, id, route);
-        support.notifyKeepers(KgJdbc.asLong(c.get("storeId")), author, MessageCategory.SYSTEM, "小院有新评论",
+        int handlers = support.notifyKeepers(KgJdbc.asLong(c.get("storeId")), author, MessageCategory.SYSTEM, "小院有新评论",
                 identityText(c.get("sourceType")) + "：" + quote(c), TYPE, id, route);
         // 合作商家店（可能没有小院主理人）：本店合作商家也要收到，同一句话；本人同时是小院主理人的上面已经发过，不重复
         for (Map<String, Object> m : db.list("select distinct g.app_user_id from kg_staff_grant g join kg_store s on s.store_id = g.store_id "
                 + "where g.store_id = :s and g.role_code = 'merchant' and g.status = '0' and g.del_flag = '0' and s.status = '0' and s.del_flag = '0' "
+                + StaffSupport.activeGrantAccountSql()
                 + "and not exists (select 1 from kg_staff_grant k where k.store_id = g.store_id and k.app_user_id = g.app_user_id and k.role_code = 'keeper' "
                 + "and k.status = '0' and k.del_flag = '0')", p("s", c.get("storeId"))))
         {
             Long uid = KgJdbc.asLong(m.get("appUserId"));
             if (uid != null && !uid.equals(author))
             {
+                handlers++;
                 support.notifyStaff(uid, MessageCategory.SYSTEM, "小院有新评论", identityText(c.get("sourceType")) + "：" + quote(c), TYPE, id, route);
             }
+        }
+        if (handlers == 0) {
+            for (Long lead : support.coveredCityLeads(KgJdbc.asLong(c.get("storeId"))))
+                if (!lead.equals(author)) support.notifyStaff(lead, MessageCategory.SYSTEM,"小院有新评论",identityText(c.get("sourceType"))+"："+quote(c),TYPE,id,route+"&storeId="+c.get("storeId")+"&commentId="+id);
         }
         return "已通过";
     }

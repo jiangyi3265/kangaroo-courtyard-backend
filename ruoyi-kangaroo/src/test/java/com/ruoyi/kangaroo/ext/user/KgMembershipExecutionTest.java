@@ -101,6 +101,65 @@ class KgMembershipExecutionTest {
         run(()->rewards.sync(1L));assertEquals(38,ledger.totals(1L).balance());assertEquals(8,ledger.totals(2L).balance());
         run(()->rewards.sync(1L));assertEquals(38,ledger.totals(1L).balance());assertEquals(8,ledger.totals(2L).balance());
     }
+    @Test void approvedPartTimeEndCreditsOnlyActualWorkAndReplaysSafely() {
+        long app = service("parttime", 0);
+        Map<String,Object> params = p("id",app);
+        db.update("update kg_application set volunteer_done_time=null, volunteer_done_by=null, stay_days=30,"
+                + "onboard_time='2026-06-01 13:00',offboard_time='2026-06-01 17:00' where app_id=:id",params);
+        db.update("insert into kg_work_end_request(app_id,revision,initiator,proposed_by,state,reason,create_time,decided_by,decision_time) "
+                + "values(:id,2,'merchant',3,'pending','结束兼职','2026-06-01 16:00','user:1','2026-06-01 17:00')",params);
+        run(() -> rewards.sync(1L));
+        assertEquals(0,ledger.totals(1L).balance());
+        db.update("update kg_work_end_request set state='approved' where app_id=:id",params);
+        run(() -> rewards.sync(1L));
+        run(() -> rewards.sync(1L));
+        assertEquals(3,ledger.totals(1L).balance());
+        assertEquals(1,db.count("select count(*) from kg_point_entry where biz_type='m_service' and biz_id=:id",params));
+        KgPointsService points = staffPoints();
+        assertEquals(false,points.staffExtras(app,"parttime",true).get("canFinishVolunteer"));
+        assertThrows(ServiceException.class,()->run(()->points.finishVolunteer(manager(),app,1)));
+        assertEquals(3,ledger.totals(1L).balance());
+    }
+    private KgPointsService staffPoints() {
+        KgPointsService points=new KgPointsService();
+        field(points,"db",db);field(points,"ledger",ledger);field(points,"memberRewards",rewards);
+        field(points,"support",mock(com.ruoyi.kangaroo.ext.staff.StaffSupport.class));
+        field(points,"messages",mock(com.ruoyi.kangaroo.service.IKgMessageService.class));
+        field(points,"launchDate",LocalDate.of(2026,1,1));
+        return points;
+    }
+    private com.ruoyi.kangaroo.ext.staff.StaffSupport.Ctx manager() {
+        com.ruoyi.kangaroo.ext.staff.StaffSupport.Ctx c=new com.ruoyi.kangaroo.ext.staff.StaffSupport.Ctx();
+        c.storeId=1L;c.role="manager";c.me=new com.ruoyi.kangaroo.security.AppLoginUser();c.me.setUserId(3L);
+        return c;
+    }
+    @Test void latePartTimeArrivalAndFrozenBalanceShowActualCredit() {
+        long app=service("parttime",0);
+        LocalDate actual=KgMembershipPolicy.today();
+        db.update("update kg_application set volunteer_done_time=null,volunteer_done_by=null,arrival_date=:a,"
+                + "onboard_time=:t,stay_days=10 where app_id=:id",p("id",app,"a",actual.minusDays(8),"t",actual.atStartOfDay()));
+        KgPointsService points=staffPoints();
+        assertEquals(1,points.staffExtras(app,"parttime",true).get("volunteerMaxDays"));
+        assertThrows(ServiceException.class,()->run(()->points.finishVolunteer(manager(),app,2)));
+        db.insert("kg_member_restriction",p("app_user_id",1L,"frozen","1"));
+        assertEquals(0,transaction(()->points.finishVolunteer(manager(),app,1)).get("points"));
+        assertEquals(0,ledger.totals(1L).balance());
+        db.update("update kg_member_restriction set frozen='0' where app_user_id=1",p());
+        run(()->rewards.sync(1L));
+        assertEquals(3,ledger.totals(1L).balance());
+    }
+    @Test void publicRulesExplainTrainingAndRoomNights(){
+        String rules=KgMembershipPolicy.rules().toString();
+        assertTrue(rules.contains("活动并签到") && rules.contains("活动结束后得15分"));
+        assertTrue(rules.contains("住2晚") && rules.contains("附加项目和服务费另计"));
+    }
+    @Test void twoDayPartTimeCreditsSixAndNoOtherRewardOnReplay(){
+        service("parttime",2);
+        run(()->rewards.sync(1L));
+        run(()->rewards.sync(1L));
+        assertEquals(6,ledger.totals(1L).balance());
+        assertEquals(1,db.count("select count(*) from kg_point_entry where biz_type='m_service'",p()));
+    }
     @Test void earlyCheckoutAndLateCheckinUseActualNightsThenRefundClawsBack(){
         long id=stay();db.update("update kg_stay_order set verify_time='2026-02-03',checked_out_time='2026-02-10' where order_id=:id",p("id",id));
         run(()->rewards.sync(1L));assertEquals(5,ledger.totals(1L).balance());

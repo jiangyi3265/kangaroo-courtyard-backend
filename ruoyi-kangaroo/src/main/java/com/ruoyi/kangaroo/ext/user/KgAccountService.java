@@ -128,6 +128,7 @@ public class KgAccountService
         Map<String, Object> u = user(uid);
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("memberNo", uid);
+        m.put("honoraryTitle", str(u.get("honoraryTitle")));
         m.put("nickname", str(u.get("nickname")));
         m.put("avatar", u.get("avatar"));
         m.put("gender", str(u.get("gender")).isEmpty() ? "0" : str(u.get("gender")));
@@ -549,7 +550,7 @@ public class KgAccountService
             long all = db.count("select count(*) from kg_staff_grant where app_user_id = :u and status = '0' and del_flag = '0'", p("u", uid));
             if (merchant > 0)
             {
-                blockers.add("你还是合作商家，请先在商家端「我的」里退出合作商家");
+                blockers.add("你还是合作商家，请先到商家端「我的 → 设置」退出合作商家");
             }
             if (platform > 0)
             {
@@ -721,6 +722,10 @@ public class KgAccountService
         db.update("update kg_message m join kg_resume_forward f on m.biz_type = 'resume_forward' and m.biz_id = f.forward_id "
                 + "join kg_application a on a.app_id = f.app_id set m.title = '简历转发已失效', m.content = '关联账号已注销', "
                 + "m.route = null, m.del_flag = '2' where a.app_user_id = :u", p("u", uid));
+        // 简历签收记录跟着转发记录一起删；本人作为收件人的签收记录也删掉。
+        db.update("delete r from kg_resume_forward_recipient r join kg_resume_forward f on f.forward_id = r.forward_id "
+                + "join kg_application a on a.app_id = f.app_id where a.app_user_id = :u", p("u", uid));
+        db.update("delete from kg_resume_forward_recipient where recipient_id = :u", p("u", uid));
         db.update("delete f from kg_resume_forward f join kg_application a on a.app_id = f.app_id where a.app_user_id = :u", p("u", uid));
         db.update("delete from kg_app_arrival where app_user_id = :u or app_id in (select app_id from kg_application where app_user_id = :u)", p("u", uid));
         db.update("update kg_application set real_name = '已注销用户', phone = '', age = 0, skills = null, note = null, update_time = now() "
@@ -872,7 +877,7 @@ public class KgAccountService
         {
             db.update(sql, p("u", uid));
         }
-        db.update("update kg_app_user set nickname = '已注销用户', avatar = null, phone = null, phone_verified_time = null, real_name = null, id_last4 = null, id_hash = null, "
+        db.update("update kg_app_user set nickname = '已注销用户', honorary_title = '', avatar = null, phone = null, phone_verified_time = null, real_name = null, id_last4 = null, id_hash = null, "
                 + "real_name_verified_time = null, gender = '0', city = null, intro = null, birthday = null, unionid = null, openid = concat('deleted:', user_id, ':', unix_timestamp()), "
                 + "status = '1', del_flag = '2', deactivated_time = now(), update_time = now(), remark = '账号已注销' where user_id = :u", p("u", uid));
         tokens.kickOut(uid);

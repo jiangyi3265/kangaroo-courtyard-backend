@@ -6,6 +6,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.AgreementText;
 import static com.ruoyi.kangaroo.ext.KgJdbc.p;
 @Service
 public class KgDepartureNotice {
@@ -19,7 +20,7 @@ public class KgDepartureNotice {
  private Map<String,Object> document(boolean lock){
   Map<String,Object> r=db.one("select notice_content from sys_notice where notice_title=:t and status='0' order by notice_id desc limit 1"+(lock?" for update":""),p("t",TITLE));
   Object raw=r==null?null:r.get("noticeContent");String h=raw instanceof byte[]?new String((byte[])raw,StandardCharsets.UTF_8):raw==null?"":raw.toString();
-  if(h.replaceAll("<[^>]*>","").trim().length()<200)throw new ServiceException("行前安全须知暂未发布，请稍后重试",503);
+  if(!AgreementText.hasMinimumText(h,200))throw new ServiceException("行前安全须知暂未发布，请稍后重试",503);
   return p("title",TITLE,"html",h,"version",DigestUtils.sha256Hex(h));
  }
  public Map<String,Object> read(Long user,Long app){

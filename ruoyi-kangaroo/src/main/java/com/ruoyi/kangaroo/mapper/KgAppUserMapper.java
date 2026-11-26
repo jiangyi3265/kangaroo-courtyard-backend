@@ -21,6 +21,8 @@ public interface KgAppUserMapper
 
     int insertKgAppUser(KgAppUser kgAppUser);
 
+    int setHonoraryTitle(@Param("userId") Long userId, @Param("title") String title, @Param("actor") String actor);
+
     int updateKgAppUser(KgAppUser kgAppUser);
 
     /**

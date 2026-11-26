@@ -15,18 +15,30 @@ import static org.mockito.Mockito.mock;
 
 /** Exercises the real admin endpoint and all public quote consumers in isolated MySQL. */
 class CustomerRoomPeriodDatabaseTest extends CustomerWeeklyTotalDatabaseTest {
-    @Test void staffRoundTripPreservesAndClearsPricesAndEnforcesStoreOwnership() {
+    private KgStayStaffService staffService() {
         KgStayStaffService staff=new KgStayStaffService();
         ReflectionTestUtils.setField(staff,"db",db);
         ReflectionTestUtils.setField(staff,"support",mock(StaffSupport.class));
         ReflectionTestUtils.setField(staff,"files",mock(com.ruoyi.kangaroo.ext.core.KgPrivateFiles.class));
-        StaffSupport.Ctx ctx=new StaffSupport.Ctx();ctx.storeId=1L;ctx.role="manager";
-        StaffGrantView grant=new StaffGrantView();grant.setStoreId(1L);grant.setRoleCode("manager");grant.setActive(true);
+        return staff;
+    }
+
+    private StaffSupport.Ctx keeper() {
+        StaffSupport.Ctx ctx=new StaffSupport.Ctx();ctx.storeId=1L;ctx.role="keeper";
+        StaffGrantView grant=new StaffGrantView();grant.setStoreId(1L);grant.setRoleCode("keeper");grant.setActive(true);
         ctx.me=new AppLoginUser();ctx.me.setUserId(1L);ctx.me.setStaffGrants(Collections.singletonList(grant));
+        return ctx;
+    }
+
+    @Test void staffRoundTripPreservesAndClearsPricesAndEnforcesStoreOwnership() {
+        KgStayStaffService staff=staffService();
+        StaffSupport.Ctx ctx=keeper();
+        tx.execute(s -> admin.edit("roomtype",p("roomTypeId",1L,"stock",0)));
         db.update("update kg_stay set status='draft' where stay_id=1",p());
         Map<String,Object> saved=tx.execute(s->staff.saveRoomType(ctx,null,1L,p("halfMonthTotalFen",60001,"monthTotalFen",100003)));
         assertEquals(60001,n(rows(saved,"roomTypes").get(0),"halfMonthTotalFen"));
         assertEquals(100003,n(rows(saved,"roomTypes").get(0),"monthTotalFen"));
+        assertEquals(0,n(rows(saved,"roomTypes").get(0),"stock"));
         saved=tx.execute(s->staff.saveRoomType(ctx,null,1L,p("typeName","改房名")));
         assertEquals(60001,n(rows(saved,"roomTypes").get(0),"halfMonthTotalFen"));
         assertThrows(ServiceException.class,()->tx.execute(s->staff.saveRoomType(ctx,null,2L,p("halfMonthTotalFen",60001))));
@@ -34,6 +46,38 @@ class CustomerRoomPeriodDatabaseTest extends CustomerWeeklyTotalDatabaseTest {
         saved=tx.execute(s->staff.saveRoomType(ctx,null,1L,p("halfMonthTotalFen",null,"monthTotalFen",null)));
         assertNull(rows(saved,"roomTypes").get(0).get("halfMonthTotalFen"));
         assertNull(rows(saved,"roomTypes").get(0).get("monthTotalFen"));
+    }
+
+    @Test void bulkCalendarWritesRemainAtomicWhenOneNightHasExistingOccupancy() {
+        KgStayStaffService staff=staffService();
+        StaffSupport.Ctx ctx=keeper();
+        LocalDate last=in.plusDays(2);
+        db.insert("kg_stay_calendar",p("stay_id",1,"room_type_id",1,"stay_date",last.toString(),"occupied",2));
+        Map<String,Object> change=p("from",in.toString(),"to",last.toString(),"priceFen",3201,"stock",1);
+        assertThrows(ServiceException.class,()->tx.execute(s->staff.setCalendar(ctx,1L,change)));
+        assertEquals(1,db.count("select count(*) from kg_stay_calendar where room_type_id=1",p()));
+        assertEquals(0,db.count("select count(*) from kg_stay_calendar where price_fen is not null",p()));
+        change.put("stock",2);
+        tx.execute(s->staff.setCalendar(ctx,1L,change));
+        assertEquals(3,db.count("select count(*) from kg_stay_calendar where room_type_id=1 and stock=2 and price_fen=3201",p()));
+        assertEquals(2,db.count("select sum(occupied) from kg_stay_calendar where room_type_id=1",p()));
+        for (boolean close : new boolean[]{true,false}) {
+            tx.execute(s->staff.setCalendar(ctx,1L,p("from",in.toString(),"to",last.toString(),"closed",close)));
+            assertEquals(3,db.count("select count(*) from kg_stay_calendar where room_type_id=1 and stock=2 and price_fen=3201 and closed=:v",p("v",close?"1":"0")));
+        }
+    }
+
+    @Test void staffRangeCountsBothEndsAndRequiresAtLeastOneFutureOrCurrentNight() {
+        KgStayStaffService staff=staffService();
+        StaffSupport.Ctx ctx=keeper();
+        assertThrows(ServiceException.class,()->tx.execute(s->staff.setCalendar(ctx,1L,
+                p("from",in.toString(),"to",in.plusDays(180).toString(),"closed",true))));
+        assertThrows(ServiceException.class,()->tx.execute(s->staff.setCalendar(ctx,1L,
+                p("from",in.minusDays(5).toString(),"to",in.minusDays(4).toString(),"closed",true))));
+        assertEquals(0,db.count("select count(*) from kg_stay_calendar",p()));
+        tx.execute(s->staff.setCalendar(ctx,1L,p("from",in.toString(),"to",in.plusDays(179).toString(),
+                "weekdays",Collections.singletonList(in.getDayOfWeek().getValue()),"closed",true)));
+        assertEquals(26,db.count("select count(*) from kg_stay_calendar where closed='1'",p()));
     }
 
     void setTotals(long id, Object half, Object month) {

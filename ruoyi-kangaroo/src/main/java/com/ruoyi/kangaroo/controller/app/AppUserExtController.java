@@ -162,7 +162,6 @@ public class AppUserExtController
     @PostMapping("/support/tickets")
     public AjaxResult createTicket(@RequestBody Map<String, Object> body)
     {
-        limiter.check("support:ticket", String.valueOf(me()), 10, 3600, "提交太频繁了，稍后再试");
         // 在员工身份下提交的，客服回复也发回员工身份；和消息中心一样，要真有员工授权才算，不能靠传参切过去
         AppLoginUser u = AppUserContext.require();
         return AjaxResult.success(support.createTicket(u.getUserId(), body, "staff".equals(s(body, "mode")) && u.hasStaffAccess()));
@@ -180,6 +179,13 @@ public class AppUserExtController
     public AjaxResult tickets()
     {
         return AjaxResult.success(support.myTickets(me()));
+    }
+
+    @AppAuth
+    @GetMapping("/support/tickets/{id}")
+    public AjaxResult ticketDetail(@PathVariable Long id)
+    {
+        return AjaxResult.success(support.ticketDetail(me(), id));
     }
 
     @AppAuth

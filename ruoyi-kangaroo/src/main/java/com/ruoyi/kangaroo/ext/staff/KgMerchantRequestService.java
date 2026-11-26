@@ -264,7 +264,7 @@ public class KgMerchantRequestService
             AppLoginUser me = AppUserContext.requireStaff();
             for (StaffGrantView g : me.getStaffGrants())
             {
-                if (g.getStoreId() != null && (role.equals(g.getRoleCode()) || (StaffRole.MERCHANT_SERVICE.equals(role) && alsoService(g))))
+                if (g.getStoreId() != null && !Boolean.TRUE.equals(g.getSharedRecruitment()) && (role.equals(g.getRoleCode()) || (StaffRole.MERCHANT_SERVICE.equals(role) && alsoService(g))))
                 {
                     target = g.getStoreId();
                     break;
@@ -361,6 +361,13 @@ public class KgMerchantRequestService
     /** 换工主理人（线上任务审核）：控制器在事务外调用，拒绝时的失败日志不随业务回滚 */
     public StaffSupport.Ctx managerCtx(Long storeId, String action)
     {
+        StaffSupport.Ctx c = managerWorkCtx(storeId,action);
+        if (c.sharedRecruitment) throw new ServiceException("跨店招聘协作不能办理商家需求核实，请选择本人正式授权的门店", 403);
+        return c;
+    }
+
+    public StaffSupport.Ctx managerWorkCtx(Long storeId,String action)
+    {
         StaffSupport.Ctx c = pick(storeId, StaffRole.MANAGER, "intake", "线上任务审核");
         support.need(c, "intake", action, "intake", "线上任务审核");
         return c;
@@ -409,6 +416,7 @@ public class KgMerchantRequestService
 
     public String normalCity(Object raw)
     {
+        if (RolePhase.isNew() && cityLeads != null) return cityLeads.town(raw);
         String town = cities.jobCity(str(raw).trim());
         town = town == null ? "" : town.trim();
         return town.isEmpty() || "全国".equals(town) || "不限".equals(town) ? "" : town;
@@ -485,6 +493,7 @@ public class KgMerchantRequestService
     /** 这家店所在城市的城市负责人账号（日报发送用）；门店没设城市时为空 */
     public List<Long> cityLeadIds(Long storeId)
     {
+        if (RolePhase.isNew()) return support.coveredCityLeads(storeId);
         Map<String, Object> s = db.one("select city from kg_store where store_id = :s and status = '0' and del_flag = '0'", p("s", storeId));
         return s == null ? new ArrayList<Long>() : new ArrayList<Long>(people(normalCity(s.get("city")), StaffRole.CITY_LEAD, null).keySet());
     }
@@ -659,10 +668,49 @@ public class KgMerchantRequestService
     }
 
     /** 本城能接这家店需求的商家服务人：排除商家本人，也排除在这家店被撤销过授权或另有角色的 */
+    @Autowired private CityGrantScope cityGrants;
+    @Autowired private CityLeadScope cityLeads;
+
+    private Map<Long,Map<String,Object>> handlers(String town,String role,Long merchant,Long store) {
+        Map<Long,Map<String,Object>> normal = people(town,role,merchant);
+        if (RolePhase.isNew() && cityGrants != null && !town.isEmpty()) {
+            for (Map<String,Object> holder : store==null ? cityGrants.holdersInTown(town) : cityGrants.holders(store)) {
+                Long uid = KgJdbc.asLong(holder.get("appUserId"));
+                boolean eligible = role.equals(holder.get("roleCode")) || (StaffRole.MERCHANT_SERVICE.equals(role)
+                    && StaffRole.KEEPER.equals(holder.get("roleCode")) && "1".equals(str(holder.get("alsoService"))));
+                if (eligible && uid != null && !uid.equals(merchant)) normal.put(uid,p("storeId",store==null ? holder.get("storeId") : store,"cityGrant",true));
+            }
+        }
+        return normal;
+    }
+
+    private Map<Long, Map<String,Object>> fallback(Long store, Long merchant, String town) {
+        return staffRouting() ? coveringLeads(store,merchant,town) : new LinkedHashMap<>();
+    }
+
+    private Map<Long,Map<String,Object>> coveringLeads(Long store,Long merchant,String town) {
+        Map<Long,Map<String,Object>> out = new LinkedHashMap<>();
+        if (!RolePhase.isNew() || town.isEmpty()) return out;
+        if (store != null) {
+            for (Long uid : support.coveredCityLeads(store))
+                if (!uid.equals(merchant)) out.put(uid,p("storeId",store,"standIn",true));
+        } else {
+            for (Long uid : people(town,StaffRole.CITY_LEAD,merchant).keySet()) {
+                for (Map.Entry<Long,Map<String,Object>> entry : cityLeads.stores(uid).entrySet()) {
+                    if (town.equals(cityLeads.town(entry.getValue().get("city")))) {
+                        out.put(uid,p("storeId",entry.getKey(),"standIn",true));
+                        break;
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     private Map<Long, Map<String, Object>> eligibleService(String town, Long merchant, Long storeId)
     {
         Map<Long, Map<String, Object>> out = new LinkedHashMap<Long, Map<String, Object>>();
-        for (Map.Entry<Long, Map<String, Object>> e : people(town, StaffRole.MERCHANT_SERVICE, merchant).entrySet())
+        for (Map.Entry<Long, Map<String, Object>> e : handlers(town, StaffRole.MERCHANT_SERVICE, merchant,storeId).entrySet())
         {
             if (!blockedAt(e.getKey(), storeId, StaffRole.MERCHANT_SERVICE))
             {
@@ -673,31 +721,52 @@ public class KgMerchantRequestService
     }
 
     /** 自己提交的需求自己不能核实、不能接手：一个账号可以同时是换工主理人（或商家服务人）和商家 */
-    private static void requireNotOwn(StaffSupport.Ctx c, Map<String, Object> r)
+    private void requireNotOwn(StaffSupport.Ctx c, Map<String, Object> r)
     {
-        if (c.uid().equals(KgJdbc.asLong(r.get("merchantUserId"))))
+        boolean existingHandler = Arrays.asList(ACCEPTED,DONE).contains(r.get("status"))
+                && c.uid().equals(KgJdbc.asLong(r.get("serviceUserId")));
+        if (c.cityLeadActing() && !existingHandler && !staffRouting())
+            throw new ServiceException("派单已关闭，请联系平台",403);
+        if (c.cityLeadActing() && r.get("storeId")==null && !townOf(c).equals(normalCity(r.get("city"))))
+            throw new ServiceException("不能处理其他城市的需求",403);
+        if (c.cityLeadActing() && r.get("storeId") != null && c.me.getStaffGrants().stream().noneMatch(g ->
+                KgJdbc.asLong(r.get("storeId")).equals(g.getStoreId()) && StaffRole.CITY_LEAD.equals(g.getRoleCode())))
+            throw new ServiceException("不能处理这家店的需求",403);
+        Long store = KgJdbc.asLong(r.get("storeId"));
+        if (!c.cityLeadActing() && StaffRole.MANAGER.equals(c.role) && store != null
+                && (blockedAt(c.uid(), store, StaffRole.MANAGER) || db.one("select city from kg_store where store_id = :s and status = '0' and del_flag = '0'", p("s", store)) == null))
+            throw new ServiceException("不能处理这家店的需求", 403);
+        if (c.uid().equals(KgJdbc.asLong(r.get("merchantUserId"))) || ("staff:"+c.uid()).equals(r.get("createBy")))
         {
             throw new ServiceException("不能处理自己提交的需求", HttpStatus.FORBIDDEN);
         }
     }
 
     /** 列表里也不出现自己提交的（r 是 kg_merchant_request 的别名） */
-    private static String notOwnSql(StaffSupport.Ctx c, Map<String, Object> ps)
+    private String notOwnSql(StaffSupport.Ctx c, Map<String, Object> ps)
     {
         ps.put("me", c.uid());
-        return " and (r.merchant_user_id is null or r.merchant_user_id <> :me)";
+        String assigned = c.cityLeadActing() && !staffRouting() ? " and r.service_user_id=:me and r.status in ('accepted','done')" : "";
+        String notOwn = " and (r.merchant_user_id is null or r.merchant_user_id <> :me) and coalesce(r.create_by,'') <> concat('staff:',:me)";
+        if (c.cityLeadActing()) return notOwn + assigned + serviceNotBlocked(c);
+        return StaffRole.MANAGER.equals(c.role) ? notOwn + notBlockedAt("r.store_id", StaffRole.MANAGER) : notOwn;
     }
 
     /** 商家服务人的列表：在那家店被撤销过授权或另有角色的不出现（同 blockedAt）；在那家店是兼任的小院主理人、关掉兼任时系统收回的都不算 */
-    private static final String SERVICE_NOT_BLOCKED = notBlockedAt("r.store_id");
+    private static final String SERVICE_NOT_BLOCKED = notBlockedAt("r.store_id", StaffRole.MERCHANT_SERVICE);
 
     /** 城市负责人顶上时不用这条（他在这家店的授权行是 city_lead，这条会把自己的店过滤掉）：同城的需求他都能看，自己提交的 notOwnSql 已经去掉；门店不在他范围里的按授权列表去掉 */
-    private String serviceNotBlocked(StaffSupport.Ctx c)
+    private static String serviceNotBlocked(StaffSupport.Ctx c)
     {
         if (!c.cityLeadActing())
         {
             return SERVICE_NOT_BLOCKED;
         }
+        return coveredStoresSql(c, "r.store_id");
+    }
+
+    private static String coveredStoresSql(StaffSupport.Ctx c, String column)
+    {
         StringBuilder ids = new StringBuilder();
         for (StaffGrantView g : c.me.getStaffGrants())
         {
@@ -706,14 +775,20 @@ public class KgMerchantRequestService
                 ids.append(ids.length() == 0 ? "" : ",").append(g.getStoreId().longValue());
             }
         }
-        return ids.length() == 0 ? " and 1 = 0" : " and (r.store_id is null or r.store_id in (" + ids + "))";
+        return " and (" + column + " is null" + (ids.length() == 0 ? "" : " or " + column + " in (" + ids + ")") + ")";
     }
 
-    private static String notBlockedAt(String storeColumn)
+    private static String notBlockedAt(String column, String role)
     {
-        return " and not exists (select 1 from kg_staff_grant bg where bg.app_user_id = :me and bg.store_id = " + storeColumn + " "
-                + "and not (bg.status = '0' and bg.del_flag <> '2' and (bg.role_code = 'merchant_service' or (bg.role_code = 'keeper' and bg.also_service = '1'))) "
-                + "and not (bg.status = '1' and bg.del_flag <> '2' and bg.role_code = 'merchant_service' and bg.revoked_by = '" + REVOKED_NOT_SERVICE + "'))";
+        boolean manager = StaffRole.MANAGER.equals(role);
+        String allowed = "bg.role_code = '" + role + "'" + (manager ? "" : " or (bg.role_code = 'keeper' and bg.also_service = '1')");
+        String systemRevocation = manager ? REVOKED_NOT_MANAGER : REVOKED_NOT_SERVICE;
+        return " and (" + column + " is null or exists (select 1 from kg_store bs where bs.store_id = " + column
+                + " and bs.status = '0' and bs.del_flag = '0'))"
+                + " and not exists (select 1 from kg_staff_grant bg where bg.app_user_id = :me and bg.store_id = " + column
+                + " and not (bg.status = '0' and bg.del_flag <> '2' and (" + allowed + "))"
+                + " and not (bg.status = '1' and bg.del_flag <> '2' and bg.role_code = '" + role
+                + "' and coalesce(bg.revoked_by,'') = '" + systemRevocation + "'))";
     }
 
     // ------------------------------------------------------------------ 建需求
@@ -779,7 +854,7 @@ public class KgMerchantRequestService
         String status = managers.isEmpty() ? UNASSIGNED : DISPATCHED;
         String[] contact = contactOf(c.storeId, c.uid());
         long id = insert(jobType, c.storeId, storeName, c.uid(), town, jobId, title, content, contact[0], contact[1], null, status, "merchant", "staff:" + c.uid());
-        afterDispatch(id, managers, c.storeId, storeName, jobType, title, town, c.uid());
+        afterDispatch(id, jobId, managers, c.storeId, storeName, jobType, title, town, c.uid());
         support.op(c, "merchant_job", "商家发布招募", "general", title + " → " + statusLabel(status), true, null);
         return result(id, status, managers.isEmpty() ? waitingMessage(town, c.uid()) : "已提交，本城换工主理人会尽快完善并上架");
     }
@@ -787,23 +862,25 @@ public class KgMerchantRequestService
     private List<Map.Entry<Long, Map<String, Object>>> dispatchTo(String town, Long storeId, Long merchant)
     {
         List<Map.Entry<Long, Map<String, Object>>> out = new ArrayList<Map.Entry<Long, Map<String, Object>>>();
-        for (Map.Entry<Long, Map<String, Object>> e : people(town, StaffRole.MANAGER, merchant).entrySet())
+        for (Map.Entry<Long, Map<String, Object>> e : handlers(town, StaffRole.MANAGER, merchant,storeId).entrySet())
         {
-            if (ensureGrant(e.getKey(), storeId, StaffRole.MANAGER))
+            if (Boolean.TRUE.equals(e.getValue().get("cityGrant")) || ensureGrant(e.getKey(), storeId, StaffRole.MANAGER))
             {
                 out.add(e);
             }
         }
+        if (out.isEmpty()) out.addAll(fallback(storeId,merchant,town).entrySet());
         return out;
     }
 
-    private void afterDispatch(long id, List<Map.Entry<Long, Map<String, Object>>> managers, Long storeId, String storeName, String jobType, String title, String town, Long merchant)
+    private void afterDispatch(long id, Long jobId, List<Map.Entry<Long, Map<String, Object>>> managers, Long storeId, String storeName, String jobType, String title, String town, Long merchant)
     {
         for (Map.Entry<Long, Map<String, Object>> e : managers)
         {
-            support.notifyStaff(e.getKey(), MessageCategory.SYSTEM, "有商家岗位派给你", "「" + storeName + "」发布了" + typeLabel(jobType) + "「" + title + "」，切到这家店完善信息并上架",
-                    BIZ_TYPE, id, "/pages/staff/jobs?storeId=" + storeId);
+            support.notifyStaff(e.getKey(), MessageCategory.SYSTEM, "有商家岗位派给你", handlerNotice(e.getValue(), "「" + storeName + "」发布了" + typeLabel(jobType) + "「" + title + "」，切到这家店完善信息并上架"),
+                    BIZ_TYPE, id, "/pages/staff/jobs?storeId=" + storeId + (Boolean.TRUE.equals(e.getValue().get("standIn")) ? "&jobId=" + jobId : ""));
         }
+        if (managers.isEmpty()) platformNotice(id,storeId,merchant,town);
         notifyCityLeads(town, "本城有新的商家招募", "「" + storeName + "」发布了" + typeLabel(jobType) + "「" + title + "」"
                 + (managers.isEmpty() ? platformTail(town, merchant) : "，已派给本城换工主理人"), id);
     }
@@ -821,32 +898,88 @@ public class KgMerchantRequestService
     private Map<String, Object> toIntake(String type, Long storeId, String storeName, Long merchant, String town, Long jobId, String title, String content,
             String contact, String phone, String images, String source, String by)
     {
-        Map<Long, Map<String, Object>> managers = intakeManagers(town, merchant);
+        Map<Long, Map<String, Object>> managers = intakeManagers(town, merchant, storeId, "manager".equals(source) ? by : null);
         String status = managers.isEmpty() ? UNASSIGNED : PENDING_VERIFY;
         long id = insert(type, storeId, storeName, merchant, town, jobId, title, content, contact, phone, images, status, source, by);
-        notifyIntake(id, managers, type, storeName, title, town, merchant);
+        // 代商家提交的人：自动转平台时不再给他本人发「已转平台」知会
+        Long actor = null;
+        if (by != null && by.startsWith("staff:")) {
+            try { actor = Long.valueOf(by.substring(6)); } catch (NumberFormatException ignored) { }
+        }
+        notifyIntake(id, managers, type, storeName, title, town, merchant,storeId,actor);
         return result(id, status, managers.isEmpty() ? waitingMessage(town, merchant) : "已提交，本城换工主理人会和你联系核实");
     }
 
     /** 待核实发给谁：开关关着时谁也不发，等平台 */
-    private Map<Long, Map<String, Object>> intakeManagers(String town, Long merchant)
+    private Map<Long, Map<String, Object>> intakeManagers(String town, Long merchant, Long storeId, Object author)
     {
-        return staffRouting() ? people(town, StaffRole.MANAGER, merchant) : new LinkedHashMap<Long, Map<String, Object>>();
+        if (!staffRouting()) return Collections.emptyMap();
+        Map<Long,Map<String,Object>> normal = handlers(town, StaffRole.MANAGER, merchant,storeId);
+        if (RolePhase.isNew()) normal.entrySet().removeIf(e -> !Boolean.TRUE.equals(e.getValue().get("cityGrant")) && blockedAt(e.getKey(),storeId,StaffRole.MANAGER));
+        return withFallback(normal, storeId, merchant, town, author);
     }
 
-    private void notifyIntake(long id, Map<Long, Map<String, Object>> managers, String type, String storeName, String title, String town, Long merchant)
+    private Map<Long, Map<String,Object>> withFallback(Map<Long, Map<String,Object>> normal, Long store,
+            Long merchant, String town, Object author)
     {
+        normal.keySet().removeIf(uid -> ("staff:" + uid).equals(author));
+        if (!normal.isEmpty()) return normal;
+        Map<Long, Map<String,Object>> leads = fallback(store, merchant, town);
+        leads.keySet().removeIf(uid -> ("staff:" + uid).equals(author));
+        return leads;
+    }
+
+    private Map<Long, Map<String,Object>> forwardRecipients(String town, Map<String,Object> request)
+    {
+        Long store = KgJdbc.asLong(request.get("storeId"));
+        Long merchant = KgJdbc.asLong(request.get("merchantUserId"));
+        return withFallback(eligibleService(town, merchant, store), store, merchant, town, request.get("createBy"));
+    }
+
+    private static String forwardDestination(Map<Long, Map<String,Object>> recipients)
+    {
+        if (recipients.isEmpty()) return "平台";
+        return Boolean.TRUE.equals(recipients.values().iterator().next().get("standIn")) ? "城市负责人" : "本城商家服务人";
+    }
+
+    private void notifyIntake(long id, Map<Long, Map<String, Object>> managers, String type, String storeName, String title, String town, Long merchant, Long storeId)
+    {
+        notifyIntake(id, managers, type, storeName, title, town, merchant, storeId, null);
+    }
+
+    private void notifyIntake(long id, Map<Long, Map<String, Object>> managers, String type, String storeName, String title, String town, Long merchant, Long storeId, Long actor)
+    {
+        if (managers.isEmpty()) platformNotice(id,storeId,merchant,town,actor);
         for (Map.Entry<Long, Map<String, Object>> e : managers.entrySet())
         {
-            support.notifyStaff(e.getKey(), MessageCategory.SYSTEM, "有商家需求待核实", "「" + storeName + "」提交了" + typeLabel(type) + "「" + title + "」，请和商家沟通后确认转发",
+            support.notifyStaff(e.getKey(), MessageCategory.SYSTEM, "有商家需求待核实", handlerNotice(e.getValue(), "「" + storeName + "」提交了" + typeLabel(type) + "「" + title + "」，请和商家沟通后确认转发"),
                     BIZ_TYPE, id, "/pages/staff/intake?storeId=" + e.getValue().get("storeId") + "&requestId=" + id);
         }
         notifyCityLeads(town, "本城有新的商家需求", "「" + storeName + "」提交了" + typeLabel(type) + "「" + title + "」"
                 + (managers.isEmpty() ? platformTail(town, merchant) : "，等待换工主理人核实"), id);
     }
 
+    private static String handlerNotice(Map<String,Object> recipient, String content) {
+        return Boolean.TRUE.equals(recipient.get("standIn")) ? str(maskText(content)) : content;
+    }
+
+    private void platformNotice(long id,Long store,Long merchant,String town) {
+        platformNotice(id,store,merchant,town,null);
+    }
+
+    /** actor：亲手把需求转给平台的人，不再给他本人发这条知会 */
+    private void platformNotice(long id,Long store,Long merchant,String town,Long actor) {
+        for (Map.Entry<Long,Map<String,Object>> e : coveringLeads(store,merchant,town).entrySet()) {
+            if (e.getKey().equals(actor)) continue;
+            if (db.claimIdem("merchant-platform:"+id+":"+e.getKey(),"merchant_platform"))
+                support.notifyStaff(e.getKey(),MessageCategory.SYSTEM,"商家需求已转平台",staffRouting() ? "本城暂无可派人员，需求已交平台安排。" : "派单暂未开启，需求已交平台安排。",BIZ_TYPE,id,
+                    "/pages/staff/city?storeId="+e.getValue().get("storeId")+"&requestId="+id);
+        }
+    }
+
     private void notifyCityLeads(String town, String title, String content, long id)
     {
+        if (RolePhase.isNew()) return; // 新阶段仅在具体环节缺人时发送办理消息。
         for (Map.Entry<Long, Map<String, Object>> e : people(town, StaffRole.CITY_LEAD, null).entrySet())
         {
             // 城市负责人看不到完整联系方式（列表、详情都遮了），需求标题是商家自己写的，可能带手机号，消息里一样遮
@@ -1097,6 +1230,24 @@ public class KgMerchantRequestService
     }
 
     /** 转发时要选的本城商家服务人、代提交时要选的本城商家店 */
+    public Map<String, Object> intakeOptions(StaffSupport.Ctx c, Long requestId)
+    {
+        if (requestId == null) return intakeOptions(c);
+        String town = townOf(c);
+        Map<String,Object> row = inCity(requestId, town);
+        requireIntakeType(row);
+        requireNotOwn(c, row);
+        requireStatus(row, PENDING_VERIFY, "需求状态已变化，请刷新");
+        Map<Long, Map<String,Object>> recipients = forwardRecipients(town, row);
+        List<Map<String,Object>> people = new ArrayList<>();
+        if (!recipients.isEmpty()) {
+            for (Map<String,Object> user : db.list("select user_id,nickname from kg_app_user where user_id in (:ids)",p("ids",recipients.keySet())))
+                recipients.get(KgJdbc.asLong(user.get("userId"))).put("nickname",user.get("nickname"));
+            for (Map.Entry<Long,Map<String,Object>> entry : recipients.entrySet()) people.add(person(entry));
+        }
+        return p("city", town, "serviceStaff", people, "destination", forwardDestination(recipients));
+    }
+
     public Map<String, Object> intakeOptions(StaffSupport.Ctx c)
     {
         String town = townOf(c);
@@ -1129,13 +1280,17 @@ public class KgMerchantRequestService
         Map<String, Object> r = inCity(id, townOf(c));
         requireIntakeType(r);
         requireNotOwn(c, r);
+        requireStatus(r, PENDING_VERIFY, "需求已处理，请刷新查看核实备注");
         String n = note == null ? "" : note.trim();
         if (n.length() > 500)
         {
             throw new ServiceException("备注最多 500 字", 422);
         }
-        db.update("update kg_merchant_request set verify_note = :n, update_by = :by, update_time = now() where request_id = :id and del_flag = '0'",
-                p("n", n, "by", "staff:" + c.uid(), "id", id));
+        int updated = db.update("update kg_merchant_request set verify_note = :n, update_by = :by, update_time = now() "
+                + "where request_id = :id and status = :pending and del_flag = '0'",
+                p("n", n, "by", "staff:" + c.uid(), "id", id, "pending", PENDING_VERIFY));
+        if (updated == 0)
+            throw new ServiceException("需求已处理，请刷新查看核实备注", HttpStatus.CONFLICT);
         return p("requestId", id, "verifyNote", n);
     }
 
@@ -1157,7 +1312,7 @@ public class KgMerchantRequestService
             throw new ServiceException("备注最多 500 字", 422);
         }
         Long merchant = KgJdbc.asLong(r.get("merchantUserId"));
-        Map<Long, Map<String, Object>> service = eligibleService(town, merchant, KgJdbc.asLong(r.get("storeId")));
+        Map<Long, Map<String, Object>> service = forwardRecipients(town, r);
         if (serviceUserId != null && !service.containsKey(serviceUserId))
         {
             // 平台在这家店撤销过他的授权时，消息和待办都不能再转给他
@@ -1177,13 +1332,14 @@ public class KgMerchantRequestService
         if (service.isEmpty())
         {
             move(id, PENDING_VERIFY, UNASSIGNED, by, extras);
+            platformNotice(id,KgJdbc.asLong(r.get("storeId")),merchant,town,c.uid());
             notifyCityLeads(town, "商家需求等待平台安排", "「" + str(r.get("storeName")) + "」的「" + str(r.get("title")) + "」已核实，本城还没有商家服务人，已转平台处理", id);
             return result(id, UNASSIGNED, "已核实；本城还没有商家服务人，已转平台处理");
         }
         extras.put("service_user_id", serviceUserId);
         move(id, PENDING_VERIFY, FORWARDED, by, extras);
         forwardOut(r, id, town, service, serviceUserId, true);
-        return result(id, FORWARDED, "已转给本城商家服务人");
+        return result(id, FORWARDED, "已转给" + forwardDestination(service));
     }
 
     /** 转发的共同部分：补授权、通知商家服务人、城市负责人；firstTime = 第一次转发时才告诉商家「已核实」，后台改派不再重复 */
@@ -1195,16 +1351,17 @@ public class KgMerchantRequestService
         String storeName = str(r.get("storeName"));
         for (Map.Entry<Long, Map<String, Object>> e : service.entrySet())
         {
-            if (storeId != null && (designated == null || designated.equals(e.getKey())))
+            if (Boolean.TRUE.equals(e.getValue().get("standIn")) && designated != null && !designated.equals(e.getKey())) continue;
+            if (!Boolean.TRUE.equals(e.getValue().get("standIn")) && !Boolean.TRUE.equals(e.getValue().get("cityGrant")) && storeId != null && (designated == null || designated.equals(e.getKey())))
             {
                 ensureGrant(e.getKey(), storeId, StaffRole.MERCHANT_SERVICE);
             }
-            support.notifyStaff(e.getKey(), MessageCategory.SYSTEM, "有商家需求转给你", "「" + storeName + "」的" + typeLabel(type) + "「" + title + "」已核实，请接手处理",
-                    BIZ_TYPE, id, "/pages/staff/index?storeId=" + e.getValue().get("storeId"));
+            support.notifyStaff(e.getKey(), MessageCategory.SYSTEM, "有商家需求转给你", handlerNotice(e.getValue(), "「" + storeName + "」的" + typeLabel(type) + "「" + title + "」已核实，请接手处理"),
+                    BIZ_TYPE, id, Boolean.TRUE.equals(e.getValue().get("standIn")) ? "/pages/staff/service?storeId=" + e.getValue().get("storeId") + "&requestId=" + id : "/pages/staff/index?storeId=" + e.getValue().get("storeId"));
         }
         if (firstTime)
         {
-            notifyMerchant(r, "需求已核实", "「" + title + "」已核实，转给商家服务人处理");
+            notifyMerchant(r, "需求已核实", "「" + title + "」已核实，转给" + forwardDestination(service) + "处理");
         }
         notifyCityLeads(town, "商家需求已转商家服务人", "「" + storeName + "」的「" + title + "」已转给本城商家服务人", id);
     }
@@ -1241,6 +1398,7 @@ public class KgMerchantRequestService
         Map<String, Object> in = b == null ? Collections.<String, Object>emptyMap() : b;
         String type = requireExtraType(in.get("requestType"));
         Long merchantStore = KgJdbc.asLong(in.get("merchantStoreId"));
+        if (c.cityLeadActing() && merchantStore != null && blockedFor(c,merchantStore)) throw new ServiceException("请选择授权范围内的门店",403);
         Long merchant = null;
         String storeName;
         if (merchantStore != null)
@@ -1377,13 +1535,14 @@ public class KgMerchantRequestService
         return page;
     }
 
-    private Map<String, Object> dispatchedRequest(Long jobId)
+    private Map<String, Object> dispatchedRequest(StaffSupport.Ctx c, Long jobId)
     {
         Map<String, Object> r = db.one("select * from kg_merchant_request where job_id = :j and del_flag = '0'", p("j", jobId));
         if (r == null || !JOB_TYPES.contains(str(r.get("requestType"))))
         {
             throw new ServiceException("这个岗位不是派单的商家岗位，只能在后台上架", HttpStatus.FORBIDDEN);
         }
+        if (c.cityLeadActing()) requireNotOwn(c,r);
         requireStatus(r, DISPATCHED, "这个商家岗位已经处理过了，请刷新后查看");
         return r;
     }
@@ -1396,6 +1555,7 @@ public class KgMerchantRequestService
         {
             throw new ServiceException("这个岗位不是派单的商家岗位，只能在后台上架", HttpStatus.FORBIDDEN);
         }
+        if (c.cityLeadActing()) requireNotOwn(c,r);
         Map<String, Object> job = db.must("select job_id, store_id, job_type, work_kind, title, cover, images, city, address, latitude, longitude, salary_type, salary_min, salary_unit, "
                 + "bonus_desc, commission_desc, insurance_flag, month_redpacket, board_type, board_desc, start_date, shift_desc, daily_hours, shift_time, settle_desc, probation, train_desc, "
                 + "gender_pref, gender_male_count, gender_female_count, rest_mode, room_type, min_days, headcount, tags, content, requirement, status, remark, "
@@ -1414,7 +1574,7 @@ public class KgMerchantRequestService
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> dispatchedEdit(StaffSupport.Ctx c, Long jobId, Map<String, Object> body)
     {
-        Map<String, Object> r = dispatchedRequest(jobId);
+        Map<String, Object> r = dispatchedRequest(c,jobId);
         Map<String, Object> out = staffJobs.updateMerchantDraft(c, jobId, body);
         // 标题跟着岗位走，后台列表和商家「我发布的」才对得上
         db.update("update kg_merchant_request set title = :t, content = coalesce(:body, content), update_by = :by, update_time = now() where request_id = :id",
@@ -1426,7 +1586,7 @@ public class KgMerchantRequestService
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> dispatchedPublish(StaffSupport.Ctx c, Long jobId)
     {
-        Map<String, Object> r = dispatchedRequest(jobId);
+        Map<String, Object> r = dispatchedRequest(c,jobId);
         Long id = KgJdbc.asLong(r.get("requestId"));
         String by = "staff:" + c.uid();
         jobs.publishMerchantDraft(jobId, by);
@@ -1440,7 +1600,7 @@ public class KgMerchantRequestService
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> dispatchedClose(StaffSupport.Ctx c, Long jobId, String reason)
     {
-        Map<String, Object> r = dispatchedRequest(jobId);
+        Map<String, Object> r = dispatchedRequest(c,jobId);
         String why = reason == null ? "" : reason.trim();
         if (why.isEmpty() || why.length() > 200)
         {
@@ -1643,7 +1803,7 @@ public class KgMerchantRequestService
         for (Map<String, Object> a : db.list("select a.*, s.store_name, u.nickname creator from kg_activity a join kg_store s on s.store_id = a.store_id "
                 + "left join kg_app_user u on u.user_id = a.app_user_id "
                 + "where a.del_flag = '0' and a.status = 'pending' and a.source = 'merchant' and s.status = '0' and s.del_flag = '0' "
-                + "and (a.app_user_id is null or a.app_user_id <> :me) and (a.update_by is null or a.update_by <> :meBy)" + notBlockedAt("a.store_id")
+                + "and (a.app_user_id is null or a.app_user_id <> :me) and (a.update_by is null or a.update_by <> :meBy)" + (c.cityLeadActing() ? coveredStoresSql(c, "a.store_id") : notBlockedAt("a.store_id", StaffRole.MERCHANT_SERVICE))
                 + " order by coalesce(a.update_time, a.create_time), a.activity_id", p("me", c.uid(), "meBy", "staff:" + c.uid())))
         {
             if (town.equals(normalCity(a.get("city"))))
@@ -1655,7 +1815,7 @@ public class KgMerchantRequestService
     }
 
     /** 审核要看的字段。提交时间：被驳回改完再交的，算最后这次保存（update_time） */
-    private static Map<String, Object> activityView(Map<String, Object> a)
+    private Map<String, Object> activityView(Map<String, Object> a)
     {
         Long fee = KgJdbc.asLong(a.get("feeFen"));
         Map<String, Object> m = new LinkedHashMap<String, Object>();
@@ -1683,6 +1843,7 @@ public class KgMerchantRequestService
         m.put("creator", str(a.get("creator")).isEmpty() ? a.get("organizerName") : a.get("creator"));
         m.put("submitTime", a.get("updateTime") == null ? a.get("createTime") : a.get("updateTime"));
         m.put("status", a.get("status"));
+        m.put("needsPlatform", !"pass".equals(KgKeeperActivityReview.level(guard,a)));
         m.put("statusLabel", "待审核");
         return m;
     }
@@ -1720,7 +1881,7 @@ public class KgMerchantRequestService
     public Map<String, Object> serviceActivityAudit(StaffSupport.Ctx c, Long id, Boolean pass, String reason)
     {
         String town = townOf(c);
-        Map<String, Object> a = db.one("select activity_id, source, store_id, app_user_id, update_by, city, title, status from kg_activity where activity_id = :id and del_flag = '0'", p("id", id));
+        Map<String, Object> a = db.one("select activity_id, source, store_id, app_user_id, update_by, city, title, status, intro, place, safety_note from kg_activity where activity_id = :id and del_flag = '0' for update", p("id", id));
         if (a == null)
         {
             throw new ServiceException("活动不存在", 404);
@@ -1762,6 +1923,8 @@ public class KgMerchantRequestService
         {
             throw new ServiceException("请填写驳回原因（255 字内），会发给商家", 422);
         }
+        if (pass && !"pass".equals(KgKeeperActivityReview.level(guard,a)))
+            throw new ServiceException("这场活动由平台最终决定，可驳回让商家修改，或等待平台审核", 409);
         activities.audit(id, pass, pass ? null : why, "staff:" + c.uid());
         String title = str(a.get("title"));
         support.op(c, "service_activity_audit", pass ? "通过商家活动" : "驳回商家活动", "general", pass ? title : title + "：" + why, true, null);
@@ -1816,13 +1979,30 @@ public class KgMerchantRequestService
             {
                 return;
             }
-            for (Map.Entry<Long, Map<String, Object>> e : eligibleService(normalCity(rawCity), submitter, storeId).entrySet())
+            Map<Long,Map<String,Object>> handlers = eligibleService(normalCity(rawCity), submitter, storeId);
+            Map<String,Object> activity = db.one("select app_user_id,update_by from kg_activity where activity_id=:id and status='pending' and del_flag='0'",p("id",activityId));
+            String editor = activity == null ? "" : str(activity.get("updateBy"));
+            Long author = activity == null ? submitter : KgJdbc.asLong(activity.get("appUserId"));
+            handlers.keySet().removeIf(uid -> uid.equals(author) || ("staff:"+uid).equals(editor));
+            boolean localReview = handlers.isEmpty();
+            if (localReview) {
+                for (Long keeper : support.reviewKeepers(storeId,author,editor))
+                    if (!keeper.equals(submitter)) handlers.put(keeper,p("storeId",storeId));
+            }
+            boolean cityFallback = handlers.isEmpty();
+            if (cityFallback) {
+                for (Long lead : support.coveredCityLeads(storeId)) {
+                    if (!lead.equals(author) && !lead.equals(submitter)) handlers.put(lead,p("storeId",storeId));
+                }
+            }
+            for (Map.Entry<Long, Map<String, Object>> e : handlers.entrySet())
             {
                 Long uid = e.getKey();
-                String route = ACTIVITY_AUDIT_PAGE + "?storeId=" + e.getValue().get("storeId") + "&id=" + activityId;
+                if (("staff:"+uid).equals(editor)) continue;
+                String route = ACTIVITY_AUDIT_PAGE + (localReview ? "?as=keeper&storeId=" : "?storeId=") + e.getValue().get("storeId") + "&id=" + activityId;
                 try
                 {
-                    inNewTransaction(() -> support.notifyStaff(uid, MessageCategory.SYSTEM, "有商家活动待审核", "「" + storeName + "」提交了活动「" + title + "」，请审核", BIZ_TYPE, activityId, route));
+                    inNewTransaction(() -> support.notifyStaff(uid, MessageCategory.SYSTEM, "有商家活动待审核", "「" + storeName + "」提交了活动「" + (cityFallback ? maskText(title) : title) + "」，请审核", "activity", activityId, route));
                 }
                 catch (RuntimeException ex)
                 {
@@ -1859,7 +2039,7 @@ public class KgMerchantRequestService
     {
         String town = townOf(c);
         Map<String, Object> ps = p("town", town);
-        Map<String, Object> page = pageOf(" and r.city = :town" + statusFilter(status, ps) + typeFilter(type, ps), ps, pageNum, pageSize);
+        Map<String, Object> page = pageOf(" and r.city = :town" + (RolePhase.isNew() ? coveredStoresSql(c, "r.store_id") : "") + statusFilter(status, ps) + typeFilter(type, ps), ps, pageNum, pageSize);
         Object rows = page.get("rows");
         if (rows instanceof List)
         {
@@ -1876,7 +2056,38 @@ public class KgMerchantRequestService
 
     public Map<String, Object> cityDetail(StaffSupport.Ctx c, Long id)
     {
-        return detailView(inCity(id, townOf(c)), false);
+        Map<String,Object> row = inCity(id,townOf(c));
+        Long store = KgJdbc.asLong(row.get("storeId"));
+        if (RolePhase.isNew() && store != null && !cityLeads.covers(c.uid(), store))
+            throw new ServiceException("不能查看这家店的需求", 403);
+        Map<String,Object> detail = detailView(row,false);
+        detail.put("canResume", resumeStatus(c,row) != null);
+        return detail;
+    }
+
+    private String resumeStatus(StaffSupport.Ctx c, Map<String,Object> r) {
+        if (!RolePhase.isCityLead(c.role) || !UNASSIGNED.equals(r.get("status")) || !staffRouting()) return null;
+        Long store = KgJdbc.asLong(r.get("storeId")), merchant = KgJdbc.asLong(r.get("merchantUserId"));
+        String town = normalCity(r.get("city"));
+        if (!fallback(store,merchant,town).containsKey(c.uid()) || ("staff:"+c.uid()).equals(r.get("createBy"))) return null;
+        if (r.get("verifierUserId") != null) return "城市负责人".equals(forwardDestination(forwardRecipients(town, r))) ? FORWARDED : null;
+        boolean job = JOB_TYPES.contains(str(r.get("requestType")));
+        for (Long uid : handlers(town,StaffRole.MANAGER,merchant,store).keySet()) {
+            if (!("staff:" + uid).equals(r.get("createBy")) && !blockedAt(uid,store,StaffRole.MANAGER)) return null;
+        }
+        return job ? DISPATCHED : PENDING_VERIFY;
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String,Object> resume(StaffSupport.Ctx c, Long id) {
+        Map<String,Object> r = inCity(id,townOf(c));
+        String next = resumeStatus(c,r);
+        if (next == null) throw new ServiceException("这条需求当前无法接办，请刷新",409);
+        move(id,UNASSIGNED,next,"staff:"+c.uid(),cols("service_user_id",null));
+        String page = DISPATCHED.equals(next) ? "/pages/staff/jobs?jobId="+r.get("jobId")
+                : (FORWARDED.equals(next) ? "/pages/staff/service" : "/pages/staff/intake")+"?requestId="+id;
+        support.op(c,"merchant_request_resume","接办商家需求","general","需求 "+id+" · "+statusLabel(next),true,null);
+        return p("route",page+"&storeId="+(r.get("storeId")==null ? c.storeId : r.get("storeId")));
     }
 
     // ------------------------------------------------------------------ 商家：我发布的、代运营 / 抖音卖房（/app/staff/merchant/requests）
@@ -1894,11 +2105,14 @@ public class KgMerchantRequestService
         return m;
     }
 
-    public Map<String, Object> merchantList(StaffSupport.Ctx c, String status, Integer pageNum, Integer pageSize)
+    public Map<String, Object> merchantList(StaffSupport.Ctx c, String status, String type, Integer pageNum, Integer pageSize)
     {
         Map<String, Object> ps = p("s", c.storeId);
-        Map<String, Object> page = db.page("select r.*, j.status job_status from kg_merchant_request r left join kg_job j on j.job_id = r.job_id "
-                + "where r.del_flag = '0' and r.store_id = :s" + statusFilter(status, ps) + " order by r.request_id desc", ps, pageNum, pageSize);
+        Map<String, Object> page = db.page("select r.*, j.status job_status, j.cover, j.headcount, j.share_visits, "
+                + "(select count(*) from kg_application a where a.job_id=j.job_id and a.del_flag='0') application_count, "
+                + "(select count(*) from kg_application a where a.job_id=j.job_id and a.del_flag='0' and a.status in (" + KgStaffJobService.PASSED + ")) passed_count "
+                + "from kg_merchant_request r left join kg_job j on j.job_id = r.job_id and j.del_flag='0' "
+                + "where r.del_flag = '0' and r.store_id = :s" + statusFilter(status, ps) + typeFilter(type, ps) + " order by r.request_id desc", ps, pageNum, pageSize);
         List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
         Object raw = page.get("rows");
         if (raw instanceof List)
@@ -1907,10 +2121,17 @@ public class KgMerchantRequestService
             {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> r = (Map<String, Object>) o;
-                rows.add(merchantView(r));
+                Map<String,Object> item = merchantView(r);
+                for (String key : Arrays.asList("cover", "headcount", "shareVisits", "applicationCount")) item.put(key, r.get(key));
+                int applications = StaffSupport.toInt(r.get("applicationCount"), 0);
+                int passed = StaffSupport.toInt(r.get("passedCount"), 0);
+                item.put("match", applications == 0 ? 0 : Math.round(passed * 100f / applications));
+                rows.add(item);
             }
         }
         page.put("rows", rows);
+        if (pageNum == null || pageNum == 1)
+            page.put("metrics", KgStaffJobService.storeMetrics(db, c.storeId, StaffPerms.allows(c.role, "online", StaffPerms.VIEW)));
         return page;
     }
 
@@ -1992,10 +2213,10 @@ public class KgMerchantRequestService
             extras.put("contact_phone", f.phone);
             extras.put("images", f.images);
         }
-        Map<Long, Map<String, Object>> managers = intakeManagers(town, c.uid());
+        Map<Long, Map<String, Object>> managers = intakeManagers(town, c.uid(), c.storeId, r.get("createBy"));
         String status = managers.isEmpty() ? UNASSIGNED : PENDING_VERIFY;
         move(id, RETURNED, status, "staff:" + c.uid(), extras);
-        notifyIntake(id, managers, type, storeName, title, town, c.uid());
+        notifyIntake(id, managers, type, storeName, title, town, c.uid(),c.storeId);
         support.op(c, "merchant_resubmit", "修改再提交需求", "general", title, true, null);
         return result(id, status, managers.isEmpty() ? waitingMessage(town, c.uid()) : "已重新提交，本城换工主理人会尽快核实");
     }
@@ -2006,7 +2227,7 @@ public class KgMerchantRequestService
     public Map<String, Object> hubCounts(StaffSupport.Ctx c)
     {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
-        boolean manager = StaffRole.MANAGER.equals(c.role);
+        boolean manager = StaffRole.MANAGER.equals(c.role) && !c.sharedRecruitment;
         // 商家服务人本身，或这家店上兼任的小院主理人（普通小院主理人没有这些数）
         boolean serving = StaffRole.MERCHANT_SERVICE.equals(c.role) || alsoService(c);
         boolean lead = StaffRole.CITY_LEAD.equals(c.role);
@@ -2020,8 +2241,8 @@ public class KgMerchantRequestService
         boolean full = lead && RolePhase.isNew();
         if (manager || full)
         {
-            m.put("intakePending", count(c, town, PENDING_VERIFY, INTAKE_TYPES, ""));
-            m.put("merchantJobsPending", count(c, town, DISPATCHED, JOB_TYPES, ""));
+            m.put("intakePending", count(full ? standIn(c,StaffRole.MANAGER) : c, town, PENDING_VERIFY, INTAKE_TYPES, ""));
+            m.put("merchantJobsPending", count(full ? standIn(c,StaffRole.MANAGER) : c, town, DISPATCHED, JOB_TYPES, ""));
         }
         if (full)
         {
@@ -2036,7 +2257,7 @@ public class KgMerchantRequestService
         }
         if (lead)
         {
-            m.put("cityUnassigned", town.isEmpty() ? 0L : db.count("select count(*) from kg_merchant_request where city = :c and status = 'unassigned' and del_flag = '0'", p("c", town)));
+            m.put("cityUnassigned", town.isEmpty() ? 0L : db.count("select count(*) from kg_merchant_request r where city = :c and status = 'unassigned' and del_flag = '0'" + (full ? coveredStoresSql(c, "r.store_id") : ""), p("c", town)));
             if (full)
             {
                 // 工作台「活动退款」入口的角标：只算他能审的（同 KgCityFinanceService）：他范围内的门店，自己的报名他审不了，算进来就永远消不掉
@@ -2122,7 +2343,7 @@ public class KgMerchantRequestService
                 return backToPlatform(id, from, town, managerWord(town, merchant), operator, extras);
             }
             move(id, from, DISPATCHED, operator, extras);
-            afterDispatch(id, managers, storeId, storeName, type, title, town, merchant);
+            afterDispatch(id, KgJdbc.asLong(r.get("jobId")), managers, storeId, storeName, type, title, town, merchant);
             if (UNASSIGNED.equals(from))
             {
                 notifyMerchant(r, "招募已派单", "「" + title + "」已派给本城换工主理人");
@@ -2131,22 +2352,22 @@ public class KgMerchantRequestService
         }
         if (r.get("verifierUserId") != null)
         {
-            Map<Long, Map<String, Object>> service = eligibleService(town, merchant, storeId);
+            Map<Long, Map<String, Object>> service = forwardRecipients(town, r);
             if (service.isEmpty())
             {
                 return backToPlatform(id, from, town, "商家服务人", operator, extras);
             }
             move(id, from, FORWARDED, operator, extras);
             forwardOut(r, id, town, service, null, UNASSIGNED.equals(from));
-            return result(id, FORWARDED, "已转给本城商家服务人");
+            return result(id, FORWARDED, "已转给" + forwardDestination(service));
         }
-        Map<Long, Map<String, Object>> managers = people(town, StaffRole.MANAGER, merchant);
+        Map<Long, Map<String, Object>> managers = intakeManagers(town, merchant, storeId, r.get("createBy"));
         if (managers.isEmpty())
         {
             return backToPlatform(id, from, town, managerWord(town, merchant), operator, extras);
         }
         move(id, from, PENDING_VERIFY, operator, extras);
-        notifyIntake(id, managers, type, storeName, title, town, merchant);
+        notifyIntake(id, managers, type, storeName, title, town, merchant,storeId);
         return result(id, PENDING_VERIFY, "已转给本城换工主理人核实");
     }
 
@@ -2165,6 +2386,10 @@ public class KgMerchantRequestService
             throw new ServiceException("本城（" + place + "）还没有" + who + "，请先在员工授权里开通", HttpStatus.CONFLICT);
         }
         move(id, from, UNASSIGNED, operator, extras);
+        if (RolePhase.isNew()) {
+            Map<String,Object> request=mustRequest(id);
+            platformNotice(id,KgJdbc.asLong(request.get("storeId")),KgJdbc.asLong(request.get("merchantUserId")),town);
+        }
         return result(id, UNASSIGNED, "本城（" + place + "）现在没有" + who + "，已退回等待平台安排");
     }
 

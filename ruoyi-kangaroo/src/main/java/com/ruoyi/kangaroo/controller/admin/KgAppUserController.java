@@ -61,6 +61,14 @@ public class KgAppUserController extends BaseController
         return success(kgAppUserService.selectKgAppUserByUserId(userId));
     }
 
+    @PreAuthorize("@ss.hasPermi('kangaroo:memberlevel:edit')")
+    @Log(title = "会员专属头衔", businessType = BusinessType.UPDATE)
+    @PutMapping("/{userId}/honorary-title")
+    public AjaxResult setHonoraryTitle(@PathVariable Long userId, @RequestBody KgAppUser request)
+    {
+        return toAjax(kgAppUserService.setHonoraryTitle(userId, request.getHonoraryTitle(), getUsername()));
+    }
+
     /**
      * 停用 / 启用账号。
      * 停用会同步把该账号的小程序会话踢下线，否则已登录的端在 token 过期前仍能继续操作。

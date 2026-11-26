@@ -14,17 +14,58 @@ public class KgResumeShareService {
     private final KgJdbc db;
     private final StaffSupport support;
     private final KgWorkbenchService workbench;
-    /** 按城市授权的员工；单测没注入时不算 */
-    @org.springframework.beans.factory.annotation.Autowired(required=false) private CityGrantScope cityGrants;
+    @org.springframework.beans.factory.annotation.Autowired private CityGrantScope cityGrants;
     public KgResumeShareService(KgJdbc db, StaffSupport support, KgWorkbenchService workbench) {
         this.db=db; this.support=support; this.workbench=workbench;
     }
+
+    private static final class Recipients {
+        final Set<Long> regular = new LinkedHashSet<>();
+        final Set<Long> leads = new LinkedHashSet<>();
+        Set<Long> selected(boolean leadOnly) { return leadOnly || regular.isEmpty() ? leads : regular; }
+    }
+
+    private Recipients recipients(Long target, Long sender, Long applicant) {
+        Recipients recipients = new Recipients();
+        List<String> roles = RolePhase.isNew() ? Arrays.asList("manager", "keeper") : Arrays.asList("manager", "keeper", "staff");
+        for (Map<String,Object> row : db.list("select distinct g.app_user_id from kg_staff_grant g join kg_app_user u on u.user_id=g.app_user_id "
+                + "where g.store_id=:s and g.status='0' and g.del_flag='0' and g.role_code in (:roles) and u.status='0' and u.del_flag='0'",
+                p("s", target, "roles", roles)))
+            recipients.regular.add(KgJdbc.asLong(row.get("appUserId")));
+        if (cityGrants != null) for (Map<String,Object> row : cityGrants.holders(target))
+            if (roles.contains(row.get("roleCode"))) recipients.regular.add(KgJdbc.asLong(row.get("appUserId")));
+        if (RolePhase.isNew()) recipients.leads.addAll(support.coveredCityLeads(target));
+        for (Set<Long> ids : Arrays.asList(recipients.regular, recipients.leads))
+            ids.removeAll(Arrays.asList(sender, applicant, null));
+        return recipients;
+    }
+
     public List<Map<String,Object>> stores(Long source, String q) {
+        return stores(source, q, null);
+    }
+
+    public List<Map<String,Object>> stores(Long source, String q, Long appId) {
         StaffSupport.Ctx c = support.ctx(source);
         support.need(c,"jobs",StaffPerms.VIEW,"resume:forward","简历转发");
-        return db.list("select s.store_id, s.store_name, s.city from kg_store s where s.status='0' and s.del_flag='0' and s.store_id<>:s "
-            + "and exists(select 1 from kg_staff_grant g where g.store_id=s.store_id and g.status='0' and g.del_flag='0' and g.app_user_id<>:u and g.role_code not in ('online_staff','merchant_service','city_lead')) "
-            + "and (:q='' or s.store_name like concat('%',:q,'%') or s.city like concat('%',:q,'%')) order by s.store_id limit 50",p("s",c.storeId,"u",c.uid(),"q",q==null?"":q.trim()));
+        Long applicant = appId == null ? null : KgJdbc.asLong(db.must("select app_user_id from kg_application where app_id=:id and store_id=:s and del_flag='0'",
+                p("id", appId, "s", c.storeId), "报名不存在").get("appUserId"));
+        List<Map<String,Object>> out = new ArrayList<>();
+        long after = 0;
+        while (out.size() < 50) {
+            List<Map<String,Object>> rows = db.list("select s.store_id, s.store_name, s.city from kg_store s where s.status='0' and s.del_flag='0' and s.store_id<>:s and s.store_id>:after "
+                    + "and (:q='' or s.store_name like concat('%',:q,'%') or s.city like concat('%',:q,'%')) order by s.store_id limit 50",
+                    p("s", c.storeId, "after", after, "q", q==null?"":q.trim()));
+            for (Map<String,Object> row : rows) {
+                after = KgJdbc.asLong(row.get("storeId"));
+                Recipients eligible = recipients(after, c.uid(), applicant);
+                if (eligible.selected(false).isEmpty()) continue;
+                row.put("canForwardToLead", !eligible.leads.isEmpty());
+                out.add(row);
+                if (out.size()==50) break;
+            }
+            if (rows.size()<50) break;
+        }
+        return out;
     }
     /** Image exports use a separate whitelist; original resume text/contact fields never leave this endpoint. */
     public Map<String,Object> poster(Long source, Long appId) {
@@ -41,6 +82,11 @@ public class KgResumeShareService {
     }
     @Transactional(rollbackFor=Exception.class)
     public Map<String,Object> send(Long source, Long appId, Long target, String note, boolean track) {
+        return send(source,appId,target,note,track,false);
+    }
+    @Transactional(rollbackFor=Exception.class)
+    public Map<String,Object> send(Long source, Long appId, Long target, String note, boolean track, boolean leadOnly) {
+        if (leadOnly && !RolePhase.isNew()) throw new ServiceException("当前阶段不能指定城市负责人",403);
         StaffSupport.Ctx c = support.ctx(source);
         support.need(c,"jobs",StaffPerms.EDIT,"resume:forward","简历转发");
         Map<String,Object> subject = db.must("select app_user_id from kg_application where app_id=:id and store_id=:s and del_flag='0'",p("id",appId,"s",c.storeId),"报名不存在");
@@ -53,24 +99,19 @@ public class KgResumeShareService {
         if(suggestion.length()>120) throw new ServiceException("审核建议 120 字以内",422);
         // 联系方式按社区同一套规则认（138-1234-5678、138 1234 5678、「微信 xxx」之前都能写进来）
         if(suggestion.matches("(?s).*\\d{7,}.*") || suggestion.contains("@") || com.ruoyi.kangaroo.ext.community.ContactMask.contains(suggestion)) throw new ServiceException("脱敏转发建议中请勿填写联系方式",422);
-        // 线上任务专员看不到这类站内信、也打不开跨店简历，不算收件人（否则人数多算、已读凑不满）
-        List<Map<String,Object>> recipients=db.list("select distinct app_user_id from kg_staff_grant where store_id=:s and status='0' and del_flag='0' and app_user_id<>:u and role_code not in ('online_staff','merchant_service','city_lead')",p("s",target,"u",c.uid()));
-        // 目标门店本城按城市授权的员工（同样不含专员、商家服务人）也收
-        if(cityGrants!=null) {
-            recipients=new ArrayList<>(recipients);
-            for(Map<String,Object> h:cityGrants.holders(target)) {
-                Long uid=KgJdbc.asLong(h.get("appUserId"));
-                if(uid!=null && !uid.equals(c.uid()) && !Arrays.asList("online_staff","merchant_service","city_lead").contains(KgJdbc.asStr(h.get("roleCode")))) recipients.add(p("appUserId",uid));
-            }
-        }
+        Set<Long> recipients = recipients(target, c.uid(), KgJdbc.asLong(subject.get("appUserId"))).selected(leadOnly);
         if(recipients.isEmpty()) throw new ServiceException("目标门店没有其他可接收的员工",409);
         Map<String,Object> row=p("app_id",appId,"store_id",c.storeId,"from_user_id",c.uid(),"from_name",StaffSupport.cut(c.name(),64),
             "target","cross_store","target_store_id",target,"target_store_name",store.get("storeName"),"suggestion",suggestion,"track",track?"1":"0","create_time",new Date());
         long id=db.insert("kg_resume_forward",row);
         List<String> ids=new ArrayList<>();
-        for(Map<String,Object> r:recipients) {
-            Long msg=support.notifyStaffWithId(KgJdbc.asLong(r.get("appUserId")),"staff","收到跨店脱敏简历",c.storeName+"发来一份招聘协作简历，请在消息中查看。","resume_forward",id,"/pages/staff/applications?s=5&shareId="+id);
-            if(msg!=null) ids.add(String.valueOf(msg));
+        for(Long recipient:recipients) {
+            Long msg=support.notifyStaffWithId(recipient,"staff","收到跨店脱敏简历",c.storeName+"发来一份招聘协作简历，请在消息中查看。","resume_forward",id,"/pages/staff/applications?s=5&shareId="+id+(RolePhase.isNew()?"&storeId="+target:""));
+            if(msg!=null) {
+                ids.add(String.valueOf(msg));
+                db.update("insert ignore into kg_resume_forward_recipient(forward_id,recipient_id) values(:id,:uid)",
+                    p("id",id,"uid",recipient));
+            }
         }
         if(ids.isEmpty()) throw new ServiceException("目标门店员工均关闭了此类通知，本次未发送",409);
         // Never truncate a message ID in the tracking field.
@@ -85,9 +126,25 @@ public class KgResumeShareService {
         if (f == null) throw new ServiceException("转发记录不存在", 404);
         StaffSupport.Ctx c=support.ctx(KgJdbc.asLong(f.get("targetStoreId")));
         support.need(c,"jobs",StaffPerms.VIEW,"resume:view","查看脱敏简历");
+        if (RolePhase.isNew() && db.count("select count(*) from kg_resume_forward_recipient where recipient_id=:u and forward_id=:id",p("u",c.uid(),"id",id))==0) {
+            // 签收表之外，只认这次转发真正发出的那几条原消息（消息号在 msg_ids 里，删没删都算），和 V134 回填的口径一致
+            List<Long> sent=new ArrayList<>();
+            // 发送端写的是标准十进制（无空格、无前导 0），只按这种写法认，和 SQL 的 find_in_set 口径一致
+            for (String s : String.valueOf(f.get("msgIds")==null ? "" : f.get("msgIds")).split(",",-1)) {
+                try { long n=Long.parseLong(s); if (n>0 && String.valueOf(n).equals(s)) sent.add(n); } catch (NumberFormatException ignored) { }
+            }
+            if (sent.isEmpty() || db.count("select count(*) from kg_message where recipient_id=:u and mode='staff' and biz_type='resume_forward' and biz_id=:id and msg_id in (:m)",
+                    p("u",c.uid(),"id",id,"m",sent))==0)
+                throw new ServiceException("这份简历只对指定收件人开放",403);
+        }
         Map<String,Object> a=db.one("select a.real_name,a.age,a.skills,a.arrival_date,a.app_user_id,j.title from kg_application a join kg_job j on j.job_id=a.job_id "
             + "where a.app_id=:id and a.del_flag='0' and exists(select 1 from kg_app_user u where u.user_id=a.app_user_id and u.del_flag='0') and a.status not in ('withdrawn','terminated','review_rejected','completed')",p("id",f.get("appId")));
         if (a == null) throw new ServiceException("该报名已结束或撤回，简历转发已失效", 404);
+        if (RolePhase.isNew()) {
+            Recipients eligible = recipients(c.storeId, KgJdbc.asLong(f.get("fromUserId")), KgJdbc.asLong(a.get("appUserId")));
+            if (!eligible.regular.contains(c.uid()) && !eligible.leads.contains(c.uid()))
+                throw new ServiceException("当前身份不能接收这家店的简历",403);
+        }
         // Only structured, whitelisted fields leave the source store.
         return p("name",MaskUtils.name(KgJdbc.asStr(a.get("realName"))),"age",a.get("age"),"jobTitle",a.get("title"),
             "skills",com.ruoyi.kangaroo.ext.user.KgSkills.tagsOf(KgJdbc.asStr(a.get("skills"))),"arriveDate",a.get("arrivalDate"),

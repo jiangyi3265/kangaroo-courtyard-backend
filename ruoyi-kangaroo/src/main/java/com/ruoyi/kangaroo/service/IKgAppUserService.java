@@ -20,4 +20,6 @@ public interface IKgAppUserService
 
     /** 变更账号状态（0启用 1停用），停用会把该账号的小程序会话全部踢下线 */
     int changeStatus(Long userId, String status);
+
+    int setHonoraryTitle(Long userId, String title, String actor);
 }

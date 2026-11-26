@@ -7,6 +7,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.AgreementText;
 import static com.ruoyi.kangaroo.ext.KgJdbc.p;
 
 /** Versioned merchant consent. Store and actor are always taken from verified staff context. */
@@ -28,7 +29,7 @@ public class KgMerchantAgreements {
         Map<String,Object> row=db.one("select notice_id,notice_content,status from sys_notice where notice_title=:t"+("stay".equals(type)?"":" and status='0'")+" order by "+("stay".equals(type)?"(status='0') desc,":"")+"notice_id desc limit 1"+(lock?" for update":""),p("t",title));
         Object raw=row==null?null:row.get("noticeContent");
         String html=raw instanceof byte[]?new String((byte[])raw,StandardCharsets.UTF_8):raw==null?"":String.valueOf(raw);
-        if(html.replaceAll("<[^>]*>","").trim().length()<200)throw new ServiceException("商家协议暂未发布，请稍后重试",503);
+        if(!AgreementText.hasMinimumText(html,200))throw new ServiceException("商家协议暂未发布，请稍后重试",503);
         return p("title",title,"html",html,"version",DigestUtils.sha256Hex(type+"\n"+html),"type",type,"draft","stay".equals(type) && !"0".equals(String.valueOf(row.get("status"))));
     }
     private Map<String,Object> identity(StaffSupport.Ctx c,String type,String version) {

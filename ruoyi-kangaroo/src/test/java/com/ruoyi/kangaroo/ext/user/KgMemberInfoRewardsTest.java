@@ -175,8 +175,8 @@ class KgMemberInfoRewardsTest
         when(configs.selectConfigByKey(KgPointLedger.KEY_URGENT_COST)).thenReturn("40");
         Map<String, Object> m = service.summary(7L, 1);
         List<Map<String, Object>> rows = (List<Map<String, Object>>) m.get("ruleRows");
-        assertEquals("换工换宿", rows.get(0).get("title"));
-        assertEquals("换工换宿完成后，每天获得 12 积分", rows.get(0).get("text"));
+        assertEquals("换工", rows.get(0).get("title"));
+        assertEquals("换工完成后，每天获得 12 积分", rows.get(0).get("text"));
         assertEquals("门店任务验收后，每小时获得 10 积分，生日当天双倍", rows.get(1).get("text"));
         assertEquals("积分使用", rows.get(rows.size() - 1).get("title"));
         assertTrue(String.valueOf(rows.get(rows.size() - 1).get("text")).contains("花 40 积分加急投递"));

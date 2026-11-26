@@ -32,7 +32,7 @@ class KgMessageBucketTest
     static final String NS = "com.ruoyi.kangaroo.mapper.KgMessageMapper.";
     /** bucketOf 原文（去掉多余空白）：用户身份 comment / like / system / main，员工身份 apply / order / system / main */
     static final String BUCKET_OF = "(case when category in ('comment','like') then category "
-            + "when mode='staff' and (category in ('apply','interview','contract','staff') or (category='system' and coalesce(biz_type,'') like 'activity%')) then 'apply' "
+            + "when mode='staff' and (category in ('apply','interview','contract','staff') or (category='system' and coalesce(biz_type,'') like 'activity%' and not (biz_type='activity' and coalesce(title,'')='有商家活动待审核'))) then 'apply' "
             + "when mode='staff' and category='order' then 'order' "
             + "when category='system' and not (mode='user' and coalesce(biz_type,'') like 'activity%') then 'system' "
             + "else 'main' end)";
@@ -104,12 +104,12 @@ class KgMessageBucketTest
     }
 
     @Test
-    void expirationIsSharedByListsAndTotalsButNotAdministrativeHistory()
+    void readHistoryRemainsVisibleInListsTotalsAndApplicationViews()
     {
         for(String id:new String[]{"selectAppMessages","selectAppMessagePage","countByCategory","countByBucket","selectApplicationNotices","selectApplicationChat"}) {
             String q=sql(id,"category",null,"bucket",null,"offset",0,"limit",21);
-            assertTrue(q.contains("read_time > date_sub(now(), interval 3 day)"),id);
-            assertTrue(q.contains("read_flag <> '1' or read_time is null"),id);
+            assertFalse(q.contains("date_sub(now(), interval 3 day)"),id);
+            assertTrue(q.contains("del_flag = '0'"),id);
         }
         assertFalse(sql("selectKgMessageByMsgId","msgId",1).contains("date_sub"));
     }
@@ -143,7 +143,9 @@ class KgMessageBucketTest
             assertTrue(q.contains("kg_chat_reception"), id + " 带接待 ACL");
         }
         String b = sql("countByBucket");
-        assertTrue(b.contains("select " + flat(BUCKET_OF) + " as bucket, read_flag from kg_message"), b);
+        assertTrue(b.contains("select " + flat(BUCKET_OF)
+                + " as bucket, case when read_flag='0' then coalesce(inbox_unread,1) else 0 end as unreadAmount from kg_message"), b);
+        assertTrue(b.contains("sum(t.unreadAmount) as unread"), b);
         assertTrue(b.endsWith("group by t.bucket"), b);
         // 互动通知：动态在线、评论可见、双方没拉黑
         String alive = sql("countUnread");
@@ -250,10 +252,16 @@ class KgMessageBucketTest
     }
 
     @Test
-    void noNewParamsListAndReadAllAreByteForByteTheOldJson() throws Exception
+    @SuppressWarnings("unchecked")
+    void unpagedListAddsUnreadCountsAndKeepsTheLegacyFieldsAndReadAllResponse() throws Exception
     {
         stubLegacy();
-        assertEquals(GOLDEN_LIST, json(controller.list(null, null, null, null, null)));
+        Map<String, Object> result = controller.list(null, null, null, null, null);
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(1, rows.get(0).remove("unreadCount"));
+        assertEquals(0, rows.get(1).remove("unreadCount"));
+        assertEquals(0, rows.get(2).remove("unreadCount"));
+        assertEquals(GOLDEN_LIST, json(result));
         assertEquals(GOLDEN_READALL, json(controller.readAll(null, null, null)));
         verify(svc).markAllRead(7L, "user");
         verify(svc, never()).selectAppMessagePage(any(), any(), any(), any(), anyInt(), anyInt());

@@ -32,6 +32,7 @@ public final class KgSubscribeScenes {
         if(b.startsWith("online_")||r.contains("/jobs/deliver")||r.contains("/staff/online-jobs"))return "online_task";
         if(Arrays.asList("wallet","wallet_withdraw","withdraw","business_bill","reimburse","stay_reimburse","refund_trouble").contains(b))return "finance";
         if("order".equals(category)||b.equals("stay_order")||b.equals("service_order"))return "order";
+        if(isActivityReview(b,t))return "work_task";
         if(b.startsWith("activity"))return "activity";
         if(b.equals("review")||b.equals("stay_comment"))return "review";
         if("apply".equals(category)||"interview".equals(category)||b.equals("application")||b.equals("volunteer_expiry")||b.equals("resume_forward"))return "apply_progress";
@@ -43,5 +44,6 @@ public final class KgSubscribeScenes {
         // Likes, follows, game turns and unspecified broadcasts remain in-app.
         return null;
     }
+    public static boolean isActivityReview(String type,String title) { return "activity".equals(type) && "有商家活动待审核".equals(title); }
     public static boolean staffOnly(String key) { return key.startsWith("ops_")||key.equals("work_task"); }
 }

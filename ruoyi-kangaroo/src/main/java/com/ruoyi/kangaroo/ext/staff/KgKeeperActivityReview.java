@@ -105,12 +105,13 @@ public class KgKeeperActivityReview
         m.put("submitTime", a.get("updateTime") == null ? a.get("createTime") : a.get("updateTime"));
         m.put("statusLabel", "待审核");
         // 内容检查要人工把关的，小院主理人只能驳回：页面据此不给「通过」
-        m.put("needsPlatform", !"pass".equals(level(a)));
+        m.put("needsPlatform", !"pass".equals(level(guard,a)));
         return m;
     }
 
-    private String level(Map<String, Object> a)
+    static String level(KgCommunityGuard guard, Map<String, Object> a)
     {
+        if (guard == null) return "review";
         try
         {
             return guard.check(KgJdbc.asStr(a.get("title")), KgJdbc.asStr(a.get("intro")), KgJdbc.asStr(a.get("place")), KgJdbc.asStr(a.get("safetyNote")));
@@ -151,7 +152,7 @@ public class KgKeeperActivityReview
         {
             throw new ServiceException("请填写驳回原因（255 字内），发起人会看到", 422);
         }
-        if (pass && !"pass".equals(level(a)))
+        if (pass && !"pass".equals(level(guard,a)))
         {
             throw new ServiceException("这场活动的内容含联系方式或需要平台把关的词语，小院主理人不能直接通过；可以驳回让对方修改，或等平台审核", HttpStatus.CONFLICT);
         }

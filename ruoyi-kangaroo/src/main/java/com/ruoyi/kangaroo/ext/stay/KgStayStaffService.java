@@ -913,11 +913,16 @@ public class KgStayStaffService
         {
             throw new ServiceException("请填写正确的日期范围");
         }
-        if (from.isBefore(LocalDate.now()))
+        LocalDate today = LocalDate.now();
+        if (to.isBefore(today))
         {
-            from = LocalDate.now();
+            throw new ServiceException("结束日期不能早于今天");
         }
-        if (ChronoUnit.DAYS.between(from, to) > 180)
+        if (from.isBefore(today))
+        {
+            from = today;
+        }
+        if (ChronoUnit.DAYS.between(from, to) + 1 > 180)
         {
             throw new ServiceException("一次最多设置 180 天");
         }

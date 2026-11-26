@@ -82,7 +82,10 @@ class KgAdminAuditTest {
     @Test void schemaRequiresAllProfileFields() {
         when(db.count(anyString(),anyMap())).thenReturn(2L);
         assertThrows(IllegalStateException.class,()->new CityCoordinatorSchema(db,true).check());
-        when(db.count(anyString(),anyMap())).thenReturn(3L); new CityCoordinatorSchema(db,true).check();
+        when(db.count(anyString(),anyMap())).thenReturn(3L);
+        assertThrows(IllegalStateException.class,()->new CityCoordinatorSchema(db,true).check());
+        when(db.count(contains("coordinator_user_id"),anyMap())).thenReturn(1L);
+        new CityCoordinatorSchema(db,true).check();
     }
     @Test void knownLoginFailuresKeepActionableMessage() {
         com.ruoyi.framework.web.exception.GlobalExceptionHandler handler = new com.ruoyi.framework.web.exception.GlobalExceptionHandler();

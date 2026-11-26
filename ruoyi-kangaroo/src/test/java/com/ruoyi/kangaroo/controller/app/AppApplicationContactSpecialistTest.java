@@ -14,11 +14,14 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import com.ruoyi.common.core.domain.AjaxResult;
 import com.ruoyi.kangaroo.domain.KgApplication;
+import com.ruoyi.kangaroo.domain.KgInterview;
+import com.ruoyi.kangaroo.domain.KgInterviewSlot;
 import com.ruoyi.kangaroo.ext.KgJdbc;
 import com.ruoyi.kangaroo.ext.community.KgChatReception;
 import com.ruoyi.kangaroo.security.AppLoginUser;
 import com.ruoyi.kangaroo.security.AppUserContext;
 import com.ruoyi.kangaroo.service.IKgApplicationService;
+import com.ruoyi.kangaroo.service.IKgInterviewSlotService;
 
 /** 进度页「联系主理人 / 联系专员」（2026-10-16）：只有本店在职专员发布的线上任务，报名详情才带 contactSpecialist = true */
 class AppApplicationContactSpecialistTest
@@ -62,6 +65,26 @@ class AppApplicationContactSpecialistTest
         when(db.one(startsWith("select job_type from kg_job"), anyMap())).thenReturn(p("jobType", "online"));
         when(reception.specialistOf(22L, 300L)).thenReturn(10L);
         assertEquals(Boolean.TRUE, detail().get("contactSpecialist"));
+    }
+
+    @Test void candidateSeesCurrentGroupInvitationOnlyWhileHoldingTheirSeat()
+    {
+        IKgInterviewSlotService slots = mock(IKgInterviewSlotService.class);
+        ReflectionTestUtils.setField(controller, "kgInterviewSlotService", slots);
+        KgInterview interview = new KgInterview();
+        interview.setSlotId(3L);
+        interview.setRemark("个人原来收到的会议号");
+        when(apps.selectInterview(300L)).thenReturn(interview);
+        KgInterviewSlot slot = new KgInterviewSlot();
+        slot.setCapacity(3);
+        slot.setBookedAppId(300L);
+        slot.setMeetingInfo("商家更新的全场会议号");
+        when(slots.selectKgInterviewSlotBySlotId(3L)).thenReturn(slot);
+        assertEquals(slot.getMeetingInfo(), ((Map<?,?>)detail().get("interview")).get("meetingInfo"));
+        slot.setCapacity(1);
+        assertEquals(interview.getRemark(), ((Map<?,?>)detail().get("interview")).get("meetingInfo"));
+        slot.setBookedAppId(301L);
+        assertNull(((Map<?,?>)detail().get("interview")).get("meetingInfo"));
     }
 
     @Test void managerTaskRevokedSpecialistOrOfflineJobKeepsContactOwner()

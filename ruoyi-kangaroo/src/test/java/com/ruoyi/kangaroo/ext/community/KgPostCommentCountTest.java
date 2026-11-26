@@ -67,6 +67,48 @@ class KgPostCommentCountTest
         verify(db).count(eq(VISIBLE_COUNT + " and " + SEEN_C + " and " + SEEN_PARENT), eq(p("p", 11L, "me", 7L)));
     }
 
+    @SuppressWarnings("unchecked")
+    @Test
+    void listReturnsSavedReplyRegionAndDoesNotGuessForAnOlderComment()
+    {
+        when(db.list(startsWith("select c.* from kg_post_comment c where c.post_id"), anyMap()))
+                .thenReturn(Collections.singletonList(p("commentId", 4L, "appUserId", 3L)));
+        when(db.list(startsWith("select c.* from kg_post_comment c where c.parent_id"), anyMap()))
+                .thenReturn(Collections.singletonList(p("commentId", 5L, "appUserId", 7L, "ipRegion", "福建")));
+        Map<String, Object> top = ((List<Map<String, Object>>) posts.comments(11L, null, "new").get("rows")).get(0);
+        assertNull(top.get("ipRegion"));
+        Map<String, Object> reply = ((List<Map<String, Object>>) top.get("replies")).get(0);
+        assertEquals("福建", reply.get("ipRegion"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void hotPageKeepsOneReplyPreviewAndUsesTheLikeCountAndIdAsItsCursor()
+    {
+        when(db.list(startsWith("select c.* from kg_post_comment c where c.post_id"), anyMap()))
+                .thenReturn(Arrays.asList(p("commentId", 43L, "appUserId", 3L), p("commentId", 42L, "appUserId", 3L)));
+        when(db.list(startsWith("select c.* from kg_post_comment c where c.parent_id"), anyMap()))
+                .thenReturn(Arrays.asList(p("commentId", 101L, "appUserId", 3L), p("commentId", 102L, "appUserId", 3L)));
+
+        Map<String,Object> data = posts.comments(11L, 7L, "hot", 1, 51L, 3L);
+        List<Map<String,Object>> rows = (List<Map<String,Object>>) data.get("rows");
+        assertEquals(true, data.get("hasMore"));
+        assertEquals(1, rows.size());
+        assertEquals(true, rows.get(0).get("hasMoreReplies"));
+        assertEquals(1, ((List<?>) rows.get(0).get("replies")).size());
+        verify(db).list(contains("c.likes < :likes or (c.likes = :likes and c.comment_id < :before)"),
+                eq(p("p",11L,"me",7L,"before",51L,"likes",3L)));
+    }
+
+    @Test
+    void aReplyPageRequiresTheVisibleRootCommentOfThatPostBeforeReadingReplies()
+    {
+        assertThrows(com.ruoyi.common.exception.ServiceException.class, () -> posts.commentReplies(11L, 42L, 7L, 100L));
+        verify(db).count(contains("c.parent_id=0 and c.post_id=:p and " + SEEN_C),
+                eq(p("parent",42L,"p",11L,"me",7L)));
+        verify(db, never()).list(anyString(), anyMap());
+    }
+
     /** 2026-10-16：评论区里我看得到自己待审核的评论，角标也要算上，否则点进去多一条 */
     @Test
     void myPendingCommentsCountLikeTheCommentListShowsThem()

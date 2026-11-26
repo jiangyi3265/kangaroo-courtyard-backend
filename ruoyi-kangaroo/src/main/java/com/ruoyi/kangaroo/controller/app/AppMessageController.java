@@ -18,6 +18,7 @@ import com.ruoyi.kangaroo.domain.KgMessage;
 import com.ruoyi.kangaroo.security.AppAuth;
 import com.ruoyi.kangaroo.security.AppLoginUser;
 import com.ruoyi.kangaroo.security.AppUserContext;
+import com.ruoyi.kangaroo.security.StaffGrantView;
 import com.ruoyi.kangaroo.service.IKgMessageService;
 
 /**
@@ -38,8 +39,14 @@ import com.ruoyi.kangaroo.service.IKgMessageService;
 public class AppMessageController
 {
     @Autowired private com.ruoyi.kangaroo.ext.staff.CityLeadScope messageCities;
+    @Autowired private com.ruoyi.kangaroo.ext.staff.MerchantReminderCities reminderCities;
     @ModelAttribute
     public void selectMessageScope(@RequestHeader(value="X-Message-Scope",required=false) String scope) {
+        selectIdentity(scope);
+        if (reminderCities != null) reminderCities.attach();
+    }
+
+    private void selectIdentity(String scope) {
         AppUserContext.messageScope(null,null);
         if("user".equals(scope)){AppUserContext.messageScope(null,"user");return;}
         if(scope==null||scope.isEmpty())return; // Legacy clients use least-privilege lodging ACL.
@@ -54,14 +61,25 @@ public class AppMessageController
             if(Boolean.TRUE.equals(g.getActive())&&key.equals(scope)){selected=g;break;}
         }
         if(selected==null)throw new ServiceException("当前身份授权已变化，请重新选择身份",403);
-        List<Long> ids=new ArrayList<>();
-        if(selected.getStoreId()!=null)ids.add(selected.getStoreId());
-        else if("city_lead".equals(selected.getRoleCode())) {
-            for(Map.Entry<Long,Map<String,Object>> e:messageCities.stores(me.getUserId()).entrySet())
-                if(messageCities.town(selected.getCity()).equals(messageCities.town(e.getValue().get("city"))))ids.add(e.getKey());
+        List<Long> leadStores = null;
+        if ("city_lead".equals(selected.getRoleCode())) {
+            leadStores = messageCities.selectedStores(me.getUserId(), selected);
         }
+        List<Long> ids=new ArrayList<>();
+        if(Boolean.TRUE.equals(selected.getSharedRecruitment()))ids.add(-1L); // 只走志愿招聘专用通知范围。
+        else if(selected.getStoreId()!=null)ids.add(selected.getStoreId());
+        else if(leadStores != null) ids.addAll(leadStores);
         if(ids.isEmpty())ids.add(-1L);
-        AppUserContext.messageScope(ids,selected.getRoleCode());
+        AppUserContext.messageScope(ids,selected.getRoleCode(),selected.getStoreId()==null?selected.getCityId():null);
+        if ("manager".equals(selected.getRoleCode()) && selected.getStoreId() == null && selected.getCityId() != null) {
+            List<Long> insuranceStores = new ArrayList<>();
+            for (StaffGrantView grant : me.getStaffGrants()) {
+                if (selected.getCityId().equals(grant.getCityId()) && grant.getStoreId() != null
+                        && Boolean.TRUE.equals(grant.getActive()) && "manager".equals(grant.getRoleCode())
+                        && !Boolean.TRUE.equals(grant.getSharedRecruitment())) insuranceStores.add(grant.getStoreId());
+            }
+            AppUserContext.insuranceScope(insuranceStores);
+        } else if (leadStores != null) AppUserContext.insuranceScope(leadStores);
     }
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AppMessageController.class);
 
@@ -92,6 +110,8 @@ public class AppMessageController
         KgMessage message=messageMapper.selectVisibleMessage(id,me.getUserId(),actual);
         if(message==null)throw new ServiceException("该提醒不存在或不在当前身份权限内",404);
         Map<String,Object> data=new LinkedHashMap<>();data.put("id",message.getMsgId());data.put("title",message.getTitle());data.put("content",message.getContent());data.put("route",message.getRoute());data.put("mode",actual);
+        data.put("bizType",message.getBizType());
+        data.put("bizId",message.getBizId());
         return AjaxResult.success(data);
     }
 
@@ -179,6 +199,7 @@ public class AppMessageController
                 row.put("bizType", m.getBizType());
                 row.put("bizId", m.getBizId());
                 row.put("read", Boolean.valueOf("1".equals(m.getReadFlag())));
+                row.put("unreadCount", "1".equals(m.getReadFlag()) ? 0 : (m.getUnreadCount() == null ? 1 : m.getUnreadCount()));
                 // Read messages remain available in paginated history.
                 row.put("createTime", m.getCreateTime());
                 if (paged && isInteraction(m))

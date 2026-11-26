@@ -30,8 +30,9 @@ class KgArrivalNotificationIdempotencyTest {
     final KgUserHubService service=spy(new KgUserHubService());
     final AtomicReference<Map<String,Object>> saved=new AtomicReference<>();
     // 到达日期不能早于今天：用一个远期日期，测试不随日子过期
-    Map<String,Object> body() {return p("arriveDate","2099-10-09","arriveTime","14:25","transport","火车","transportNo"," G12 ","needPickup",true,"tickets",Collections.emptyList(),"note"," 备注 ");}
+    Map<String,Object> body() {return p("arriveDate","2099-10-09","arriveTime","14:25","transport","火车","transportNo"," G12 ","needPickup",true,"tickets",Collections.singletonList("ticket"),"note"," 备注 ");}
     @BeforeEach void setup() {
+        ReflectionTestUtils.setField(service,"departureNotice",mock(KgDepartureNotice.class));
         ReflectionTestUtils.setField(service,"db",db);ReflectionTestUtils.setField(service,"support",support);ReflectionTestUtils.setField(service,"arrivalTickets",tickets);
         when(db.one(eq("select status, del_flag from kg_app_user where user_id=:u for update"),eq(p("u",7L)))).thenReturn(p("status","0","delFlag","0"));
         when(db.one(eq("select app_id from kg_application where app_id=:a for update"),eq(p("a",12L)))).thenReturn(p("appId",12L));
@@ -45,7 +46,7 @@ class KgArrivalNotificationIdempotencyTest {
         verify(db,times(2)).one(contains("kg_application where app_id=:a for update"),anyMap());
         verify(db,times(1)).update(startsWith("insert into kg_app_arrival"),anyMap());
         verify(support,times(1)).notifyStore(eq(4L),eq("apply"),eq("报名人更新了到店信息"),anyString(),eq("application"),eq(12L),anyString());
-        verify(tickets,times(2)).validateForSave(eq(7L),eq(12L),eq(Collections.emptyList()));
+        verify(tickets,times(2)).validateForSave(eq(7L),eq(12L),eq(Collections.singletonList("ticket")));
     }
     @Test void actualRevisionAndChangeBackAreEachNotified() {
         Map<String,Object> body=body();service.saveArrival(7L,12L,body);body.put("note","新备注");service.saveArrival(7L,12L,body);body.put("note","备注");service.saveArrival(7L,12L,body);
@@ -91,6 +92,15 @@ class KgArrivalNotificationIdempotencyTest {
         assertEquals("用户：2099-10-09 14:25 火车",notice.getValue());assertFalse(notice.getValue().contains("接站"));
     }
     // 页面要求先签责任书：商家已确认（还没签）时不能存、不通知门店
+    @Test void eachTransportRequiresProofBeforeSavingOrNotifying() {
+        for (String transport : new String[]{"火车","飞机","大巴","自驾","其他",""}) {
+            Map<String,Object> input=body();input.put("transport",transport);input.put("tickets",Collections.emptyList());
+            assertEquals(422,assertThrows(ServiceException.class,()->service.saveArrival(7L,12L,input)).getCode());
+            input.remove("tickets");
+            assertEquals(422,assertThrows(ServiceException.class,()->service.saveArrival(7L,12L,input)).getCode());
+        }
+        verify(db,never()).update(anyString(),anyMap());verifyNoInteractions(support);
+    }
     @Test void unsignedApplicationCannotSaveArrival() {
         when(db.one(startsWith("select a.*, j.title"),anyMap())).thenReturn(p("appUserId",7L,"jobType","volunteer","status","store_confirmed","storeId",4L,"realName","用户"));
         ServiceException e=assertThrows(ServiceException.class,()->service.saveArrival(7L,12L,body()));

@@ -3,6 +3,9 @@ import java.util.*;
 import org.junit.jupiter.api.*;
 import static org.junit.jupiter.api.Assertions.*;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.DefaultTransactionDefinition;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -13,16 +16,21 @@ import com.ruoyi.kangaroo.controller.app.*;
 import static com.ruoyi.kangaroo.ext.KgJdbc.p;
 class KgLegalDocumentsDatabaseTest {
     KgJdbc db;KgLegalDocuments documents;KgAccountService accounts;
+    DataSourceTransactionManager transactions;
+    TransactionStatus fixture;
     String text="<h2>协议正文</h2><p>"+String.join("",Collections.nCopies(25,"按用户主动选择的功能处理必要信息。"))+"</p>";
     @BeforeEach void setup(){
         String name=System.getenv("KG_MEMBER_TEST_DB");assertNotNull(name);assertTrue(name.matches("kg_member_exec_[a-f0-9]{32}"));
-        db=new KgJdbc(new DriverManagerDataSource("jdbc:mysql://127.0.0.1:3306/"+name+"?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai",System.getenv("KG_MEMBER_TEST_USER"),System.getenv("KG_TEST_DB_PASSWORD")));
+        DriverManagerDataSource source=new DriverManagerDataSource("jdbc:mysql://127.0.0.1:3306/"+name+"?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai",System.getenv("KG_MEMBER_TEST_USER"),System.getenv("KG_TEST_DB_PASSWORD"));
+        db=new KgJdbc(source);
+        transactions=new DataSourceTransactionManager(source);
+        fixture=transactions.getTransaction(new DefaultTransactionDefinition());
         db.update("delete from sys_notice",p());db.update("delete from kg_consent",p());
         documents=new KgLegalDocuments(db);accounts=new KgAccountService();
         ReflectionTestUtils.setField(accounts,"db",db);ReflectionTestUtils.setField(accounts,"legalDocuments",documents);
         AppLoginUser user=new AppLoginUser();user.setUserId(976L);AppUserContext.set(user);
     }
-    @AfterEach void clear(){AppUserContext.remove();}
+    @AfterEach void clear(){try{if(fixture!=null)transactions.rollback(fixture);}finally{AppUserContext.remove();}}
     long publish(String title,String html,String status){return db.insert("sys_notice",p("notice_title",title,"notice_type","2","notice_content",html.getBytes(java.nio.charset.StandardCharsets.UTF_8),"status",status,"create_time",java.time.LocalDateTime.now()));}
     @Test void absentBlankOrDisabledDocumentsCannotAuthorizeOrCreateConsent(){
         assertEquals(false,documents.read("privacy").get("configured"));

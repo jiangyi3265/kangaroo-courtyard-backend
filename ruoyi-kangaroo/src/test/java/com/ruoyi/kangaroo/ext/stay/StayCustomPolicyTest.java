@@ -79,8 +79,10 @@ class StayCustomPolicyTest {
         assertThrows(ServiceException.class,()->e.validator.accept(p("cancel_policy_config","{}"),false));
         e.validator.accept(p("cancel_policy_config",null),false);
     }
-    KgStayBrowseService browse(Map<String,Object> property) {
+    KgStayBrowseService browse(KgJdbc db,Map<String,Object> property) {
         KgStayBrowseService b=spy(new KgStayBrowseService());
+        ReflectionTestUtils.setField(b,"db",db);
+        when(db.one(contains("from sys_config"),anyMap())).thenReturn(p("configValue","true"));
         doReturn(p("stayId",7L,"roomTypeId",31L,"typeName","双人间")).when(b).roomType(31L);
         doReturn(property).when(b).onlineStay(7L);
         doReturn(null).when(b).activePromo(any(),any());
@@ -90,7 +92,7 @@ class StayCustomPolicyTest {
     }
     @Test void realQuoteContainsCurrentPolicyAndStableConsentKey() {
         Map<String,Object> property=p("stayId",7L,"checkinTime","15:00","cancelPolicy","moderate","cancelPolicyConfig",JSON.toJSONString(rules(3,"percent",25)));
-        KgStayBrowseService b=browse(property); LocalDate in=LocalDate.now().plusDays(5);
+        KgStayBrowseService b=browse(mock(KgJdbc.class),property); LocalDate in=LocalDate.now().plusDays(5);
         Map<?,?> policy=(Map<?,?>)b.quote(31L,in.toString(),in.plusDays(7).toString(),1,null).get("policy");
         assertEquals("入住前3天可免费取消，之后扣25%房费",policy.get("title"));
         assertTrue(policy.get("copy").toString().contains("15:00 为入住时刻"));
@@ -101,7 +103,7 @@ class StayCustomPolicyTest {
     @Test void createBlocksStaleConsentBeforeInventoryAndSnapshotsAcceptedRules() {
         KgJdbc db=mock(KgJdbc.class); KgPayService pay=mock(KgPayService.class); KgStayOrderService service=new KgStayOrderService();
         Map<String,Object> property=p("stayId",7L,"storeId",9L,"checkinTime","15:00","cancelPolicy","moderate","cancelPolicyConfig",JSON.toJSONString(rules(3,"percent",25)));
-        KgStayBrowseService b=browse(property);
+        KgStayBrowseService b=browse(db,property);
         ReflectionTestUtils.setField(service,"db",db); ReflectionTestUtils.setField(service,"browse",b); ReflectionTestUtils.setField(service,"pay",pay);
         ReflectionTestUtils.setField(service,"activitySelections",mock(KgStayActivitySelection.class));
         when(db.one(contains("from kg_app_user"),anyMap())).thenReturn(p("status","0","delFlag","0"));

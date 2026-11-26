@@ -17,13 +17,87 @@ public class KgChatReception
 {
     @Autowired private KgJdbc db;
     @Autowired(required=false) private com.ruoyi.kangaroo.ext.staff.CityLeadScope cityLeads;
+    @Autowired private com.ruoyi.kangaroo.ext.user.KgCityService cities;
+
+    // 派单自动补的门店角色仅用于该店线下招募；城市固定联系人与线上接待都须有独立授权。
+    private static final String NOT_AUTO_MANAGER = " and not (g.role_code='manager' and coalesce(g.granted_by,'')='" + com.ruoyi.kangaroo.ext.staff.KgMerchantRequestService.GRANTED_BY + "')";
+    private static final String MANAGERS = "select g.app_user_id,u.nickname,u.avatar,coalesce(c.name,s.city) city,g.role_code"
+            + " from kg_staff_grant g join kg_app_user u on u.user_id=g.app_user_id"
+            + " left join kg_store s on s.store_id=g.store_id left join kg_city c on c.city_id=g.city_id"
+            + " where g.role_code='manager' and g.status='0' and g.del_flag='0' and u.status='0' and u.del_flag='0'"
+            + " and ((s.status='0' and s.del_flag='0') or (g.store_id is null and c.status='0'))" + NOT_AUTO_MANAGER;
+
+    /** Resolve one active account for the job city, independently of who reviewed a merchant's request. */
+    public Long volunteerContact(Long storeId, Long jobId)
+    {
+        return volunteerContact(storeId,jobId,null);
+    }
+
+    public Long volunteerContact(Long storeId, Long jobId, Long applicant) {
+        Map<String,Object> person = volunteerContactRow(storeId, jobId, applicant);
+        return person == null ? null : KgJdbc.asLong(person.get("appUserId"));
+    }
+
+    Map<String,Object> volunteerContactRow(Long storeId, Long jobId, Long applicant)
+    {
+        Map<String,Object> location = db.one("select coalesce(nullif(j.city,''),s.city) city from kg_job j"
+                + " join kg_store s on s.store_id=j.store_id where j.job_id=:j and s.store_id=:s and s.status='0' and s.del_flag='0'",
+                p("j",jobId,"s",storeId));
+        if (location == null) return null;
+        String town = cities.jobCity(text(location.get("city")));
+        if (town == null || town.isEmpty()) return leadContact(storeId, applicant);
+        Map<String,Object> config = db.one("select coordinator_user_id from kg_city where name=:city and status='0' order by city_id limit 1", p("city",town));
+        Long fixed = config == null ? null : KgJdbc.asLong(config.get("coordinatorUserId"));
+        if (fixed != null && com.ruoyi.kangaroo.ext.staff.RolePhase.isNew() && !fixed.equals(applicant) && cityLeads != null && cityLeads.leadsOf(storeId).contains(fixed)) {
+            Map<String,Object> contact = activeLead(fixed);
+            if (contact != null) return contact;
+        }
+        for (Map<String,Object> row : db.list(MANAGERS + (fixed == null ? "" : " and g.app_user_id=:uid")
+                + " order by g.app_user_id,g.grant_id", p("uid",fixed))) {
+            if (town.equals(cities.jobCity(text(row.get("city")))) &&
+                    (!com.ruoyi.kangaroo.ext.staff.RolePhase.isNew() || !Objects.equals(applicant,KgJdbc.asLong(row.get("appUserId"))))) return row;
+        }
+        if (fixed != null && com.ruoyi.kangaroo.ext.staff.RolePhase.isNew()) {
+            for (Map<String,Object> row : db.list(MANAGERS + " order by g.app_user_id,g.grant_id",p())) {
+                if (town.equals(cities.jobCity(text(row.get("city")))) && !Objects.equals(applicant,KgJdbc.asLong(row.get("appUserId")))) return row;
+            }
+        }
+        return leadContact(storeId,applicant);
+    }
+
+    private Map<String,Object> leadContact(Long storeId,Long applicant) {
+        if (com.ruoyi.kangaroo.ext.staff.RolePhase.isNew() && cityLeads != null) {
+            for (Long lead : cityLeads.leadsOf(storeId)) {
+                if (lead.equals(applicant)) continue;
+                Map<String,Object> row = activeLead(lead);
+                if (row != null) return row;
+            }
+        }
+        return null;
+    }
+
+    private Map<String,Object> activeLead(Long uid) {
+        return db.one("select user_id app_user_id,nickname,avatar,'city_lead' role_code from kg_app_user where user_id=:u and status='0' and del_flag='0'",p("u",uid));
+    }
+
+    /** Validate the account before persisting a city's assignment. */
+    public void validateVolunteerContact(Long uid, String town)
+    {
+        if (uid == null) return;
+        String normalized = cities.jobCity(town);
+        for (Map<String,Object> row : db.list(MANAGERS + " and g.app_user_id=:uid", p("uid",uid))) {
+            if (normalized != null && normalized.equals(cities.jobCity(text(row.get("city"))))) return;
+        }
+        if (com.ruoyi.kangaroo.ext.staff.RolePhase.isNew() && normalized != null && !normalized.isEmpty() && cityLeads != null
+                && cityLeads.stores(uid).values().stream().anyMatch(s -> normalized.equals(cities.jobCity(text(s.get("city"))))) && activeLead(uid) != null) return;
+        throw new ServiceException("请选择在该城市有效授权的换工主理人账号", 422);
+    }
+
     static final String ACTIVE = " from kg_staff_grant g join kg_store s on s.store_id=g.store_id "
             + "join kg_app_user u on u.user_id=g.app_user_id where g.store_id=:s and g.status='0' and g.del_flag='0' "
             + "and s.status='0' and s.del_flag='0' and u.status='0' and u.del_flag='0' "
             // 商家服务人、城市负责人不进接待：接待名单、会话席位都不算他们
             + "and g.role_code not in ('merchant_service','city_lead')";
-    // 商家需求自动补的换工主理人：管岗位和报名，不碰线上任务（2026-10-29 的决定），不进线上会话、不能当线上接待。线下报名的会话照旧在席
-    private static final String NOT_AUTO_MANAGER = " and not (g.role_code='manager' and coalesce(g.granted_by,'')='" + com.ruoyi.kangaroo.ext.staff.KgMerchantRequestService.GRANTED_BY + "')";
     // 线下报名会话的席位：全体在职员工，线上任务专员除外。staff(store,false) 和报名结束页的安全负责人用同一个条件，选出来的人一定在这段会话里
     private static final String OFFLINE_SEAT = " and g.role_code <> 'online_staff'";
 
@@ -138,15 +212,16 @@ public class KgChatReception
         return ids;
     }
 
-    /**
-     * 报名结束页的「安全负责人」（2026-10-31 主人反馈）：名字和头像给报名人看，点了打开这家店的线下会话（chat?appId=，「联系专员」同一条路），所以只从这段会话的席位里选，
-     * 不按城市找人（本城的换工主理人没有这家店的授权时进不了这段会话）。查的是当前 role_code，切换后自然变（legacy 的 manager 是老主理人，
-     * new 的 manager 是换工主理人；城市负责人、商家服务人、专员都不在席位里）；切换后残留的老 staff 行不算有授权（RolePhase.usable），不能把用户指给一个进不了工作台的账号。
-     * 报名人自己不算。不带手机号，昵称里的联系方式遮掉。
-     * 没有一个人时 kind = service，页面退到人工客服。
-     */
+    /** 换工报名使用岗位城市的固定联系人。其他到店岗位使用原来的门店接待席位。 */
     public Map<String,Object> offlineLead(Long store,Long applicant,Long jobId)
     {
+        if (store != null && jobId != null && db.count("select count(*) from kg_job where job_id=:j and job_type='volunteer'",p("j",jobId)) > 0) {
+            Map<String,Object> row = volunteerContactRow(store, jobId, applicant);
+            if (row == null || Objects.equals(applicant,KgJdbc.asLong(row.get("appUserId")))) return leadView(null);
+            Map<String,Object> contact = leadView(row);
+            contact.put("designated", true);
+            return contact;
+        }
         List<Map<String,Object>> seats=new ArrayList<Map<String,Object>>();
         if(store!=null)
         {
@@ -203,7 +278,7 @@ public class KgChatReception
         String role=text(row.get("roleCode"));
         boolean manager="manager".equals(role),keeper="keeper".equals(role);
         m.put("kind",manager?"manager":keeper?"keeper":"store");
-        m.put("roleLabel",manager?"换工主理人":keeper?"小院主理人":"门店接待");
+        m.put("roleLabel","city_lead".equals(role)?"城市负责人":manager?"换工主理人":keeper?"小院主理人":"门店接待");
         m.put("name",com.ruoyi.kangaroo.util.MaskUtils.contacts(text(row.get("nickname"))));
         m.put("avatar",text(row.get("avatar")));
         return m;
@@ -250,9 +325,24 @@ public class KgChatReception
         return ids;
     }
 
+    static boolean volunteerChat(Map<String,Object> conv) { return "volunteer_lead".equals(conv.get("source")); }
+
+    public List<Long> volunteerSeat(Map<String,Object> conv)
+    {
+        Long store = KgJdbc.asLong(conv.get("storeId"));
+        Map<String,Object> row = db.one("select job_id from kg_application where app_id=:a and store_id=:s and del_flag='0'",
+                p("a",conv.get("sourceId"),"s",store));
+        Long uid = row == null ? null : com.ruoyi.kangaroo.ext.staff.RolePhase.isNew()
+                ? volunteerContact(store,KgJdbc.asLong(row.get("jobId")),applicant(conv))
+                : volunteerContact(store,KgJdbc.asLong(row.get("jobId")));
+        if (uid == null || !text(conv.get("pairKey")).startsWith("vc:"+conv.get("sourceId")+":"+uid+":u")) return Collections.emptyList();
+        return Collections.singletonList(uid);
+    }
+
     /** 一段门店会话的席位（见上）；历史混合会话（s 开头的老 pair）照旧只认接待名单，不加专员 */
     public List<Long> seats(Map<String,Object> c)
     {
+        if (volunteerChat(c)) return volunteerSeat(c);
         boolean online=isOnline(c);
         Long applicant=null;
         if(online&&!legacy(c))
@@ -284,6 +374,12 @@ public class KgChatReception
         if(c==null || !"store".equals(c.get("convType")))throw new ServiceException("会话归属不正确",403);
         Long store=KgJdbc.asLong(c.get("storeId"));
         String key=String.valueOf(c.get("pairKey"));
+        if (volunteerChat(c)) {
+            String pattern = "vc:" + c.get("sourceId") + ":[1-9][0-9]{0,18}:u[1-9][0-9]{0,18}";
+            if (!key.matches(pattern)) throw new ServiceException("报名联系会话归属不正确",403);
+            try { return Long.valueOf(key.substring(key.lastIndexOf('u')+1)); }
+            catch (NumberFormatException e) { throw new ServiceException("报名联系会话归属不正确",403); }
+        }
         String prefix=legacy(c)?"s"+store+"-u":"online_task".equals(c.get("source"))?"o"+store+"-u":"offline:"+store+":u";
         if(store==null || !key.startsWith(prefix) || !key.substring(prefix.length()).matches("[1-9][0-9]{0,18}"))
             throw new ServiceException("历史会话归属不完整，请从任务重新进入",403);
@@ -341,6 +437,10 @@ public class KgChatReception
                 +"where m.conv_id=:c and m.role='member' and m.app_user_id=:a and u.status='0' and u.del_flag='0'",
                 p("c",c.get("convId"),"a",applicant))!=1)
             throw new ServiceException("会话报名人已不可用",403);
+        if (volunteerChat(c)) {
+            if (!applicant.equals(me) && !volunteerSeat(c).contains(me)) throw new ServiceException("你不是这份报名的固定联系人",403);
+            return;
+        }
         if(!applicant.equals(me) && !steppingIn(me,store) && (!seats(c).contains(me) || (legacy(c) && !staff(store,false).contains(me))))
             throw new ServiceException("当前账号没有此会话的接待权限",403);
     }

@@ -14,6 +14,29 @@ import static org.mockito.Mockito.*;
 class KgMyPostsTest
 {
     @Test
+    void continuesFromTheLastPostEvenAfterAnEarlierPostWasDeleted()
+    {
+        KgJdbc db = mock(KgJdbc.class);
+        KgPostService service = new KgPostService();
+        ReflectionTestUtils.setField(service, "db", db);
+        service.mine(4L, 2, "daily", 2L);
+        verify(db).list(contains("p.app_user_id = :u and p.del_flag = '0' and p.kind = :kind and p.post_id < :before order by"),
+                eq(p("u", 4L, "kind", "daily", "size", 20, "off", 0, "before", 2L)));
+    }
+    @Test
+    void filtersByRequestedKindBeforePaginationAndKeepsAccountScope()
+    {
+        KgJdbc db = mock(KgJdbc.class);
+        KgPostService service = new KgPostService();
+        ReflectionTestUtils.setField(service, "db", db);
+        for (String kind : Arrays.asList("buddy", "daily", "diary"))
+        {
+            service.mine(4L, 2, kind);
+            verify(db).list(contains("p.app_user_id = :u and p.del_flag = '0' and p.kind = :kind order by"),
+                    eq(p("u", 4L, "kind", kind, "size", 20, "off", 20)));
+        }
+    }
+    @Test
     void historyIncludesModerationStatesAndPagesBeyondFiftyWithOwnerScope()
     {
         KgJdbc db = mock(KgJdbc.class);

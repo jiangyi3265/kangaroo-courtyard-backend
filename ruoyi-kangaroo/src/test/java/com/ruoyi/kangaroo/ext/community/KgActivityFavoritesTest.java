@@ -93,18 +93,15 @@ class KgActivityFavoritesTest
     }
 
     @Test
-    void favoritesCarryDeadlineAndGreyOutEndedOnes()
+    void favoritesCarryDeadlineForVisibleActivities()
     {
         Map<String, Object> open = act(1, "open", at(5, 0), at(5, 3), at(4, 0));
         Map<String, Object> noDeadline = act(2, "open", at(6, 0), null, null);
         Map<String, Object> paused = act(3, "paused", at(7, 0), null, null);
-        Map<String, Object> ended = act(4, "ended", at(-3, 0), at(-3, 2), null);
-        Map<String, Object> pastButOpen = act(5, "open", at(-2, 0), at(-2, 1), null);
-        Map<String, Object> cancelled = act(6, "cancelled", at(2, 0), null, null);
         when(db.list(contains("from kg_favorite f join kg_activity a"), anyMap()))
-                .thenReturn(Arrays.asList(open, noDeadline, paused, ended, pastButOpen, cancelled));
+                .thenReturn(Arrays.asList(open, noDeadline, paused));
         List<Map<String, Object>> out = activities.favorites(7L);
-        assertEquals(6, out.size());
+        assertEquals(3, out.size());
 
         assertEquals(Boolean.FALSE, out.get(0).get("ended"));
         assertTrue(String.valueOf(out.get(0).get("deadlineNote")).startsWith("报名截止 "));
@@ -114,17 +111,23 @@ class KgActivityFavoritesTest
         assertEquals("开始前都可报名", out.get(1).get("deadlineNote"));
         assertEquals("暂停报名", out.get(2).get("deadlineNote"));
 
-        assertEquals(Boolean.TRUE, out.get(3).get("ended"));
-        assertEquals("已结束", out.get(3).get("state"));
-        assertEquals("活动已结束", out.get(3).get("deadlineNote"));
-        // 状态还是报名中、但时间已经过了：一样算结束
-        assertEquals(Boolean.TRUE, out.get(4).get("ended"));
-        assertEquals("已取消", out.get(5).get("state"));
-        assertEquals("活动已取消", out.get(5).get("deadlineNote"));
     }
 
     @Test
-    void favoritesQueryOnlyListsVisibleActivitiesEndedLast()
+    void archivedActivityDetailRequiresAnExistingSignupOrOwner() {
+        for (Map<String,Object> activity : Arrays.asList(act(1,"ended",at(1,0),null,null),
+                act(1,"open",at(-1,0),at(-1,2),null), act(1,"open",at(-1,0),null,null))) {
+            when(db.one(startsWith("select * from kg_activity"), anyMap())).thenReturn(activity);
+            when(db.count(contains("kg_activity_signup"), anyMap())).thenReturn(0L);
+            assertEquals(404, assertThrows(com.ruoyi.common.exception.ServiceException.class,
+                    () -> activities.detail(7L, 1L, "other", null)).getCode());
+            when(db.count(contains("kg_activity_signup"), anyMap())).thenReturn(1L);
+            assertEquals(false, activities.detail(7L, 1L, "other", null).get("publicSharingEnabled"));
+        }
+    }
+
+    @Test
+    void favoritesQueryExcludesManuallyEndedAndElapsedActivities()
     {
         when(db.list(anyString(), anyMap())).thenReturn(new ArrayList<Map<String, Object>>());
         activities.favorites(7L);
@@ -133,9 +136,9 @@ class KgActivityFavoritesTest
         String q = sql.getValue();
         assertTrue(q.contains("f.target_type = 'activity' and f.app_user_id = :u"));
         assertTrue(q.contains("a.del_flag = '0'"));
-        assertTrue(q.contains("a.status in ('open','paused','closed','ended','cancelled')"), "待审核 / 驳回 / 草稿不列");
-        assertTrue(q.contains("order by (a.status in ('ended','cancelled') or"), "已结束的排后面");
-        assertTrue(q.contains("(a.status <> 'open' or coalesce(a.deadline, a.start_time) <= now())"), "还能报名的排在报不了的前面");
-        assertTrue(q.contains("coalesce(a.deadline, a.start_time) end"), "没结束的按截止（没设截止按开始）由近到远");
+        assertTrue(q.contains("a.status in ('open','paused','closed')"));
+        assertTrue(q.contains("coalesce(a.end_time, date_add(a.start_time, interval 4 hour)) > now()"));
+        assertTrue(q.contains("(a.status <> 'open' or coalesce(a.deadline, a.start_time) <= now())"));
+        assertTrue(q.contains("coalesce(a.deadline, a.start_time), a.start_time desc"));
     }
 }

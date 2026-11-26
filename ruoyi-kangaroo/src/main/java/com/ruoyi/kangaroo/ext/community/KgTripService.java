@@ -30,20 +30,6 @@ public class KgTripService
 {
     private static final String[] WEEK = { "周一", "周二", "周三", "周四", "周五", "周六", "周日" };
     static final List<String> PLAN_TAGS = Arrays.asList("手作体验", "逛市集", "城市漫步", "户外徒步", "咖啡探店", "摄影创作", "美食探索", "其他");
-    static final Map<String, String> APP_LABEL = new LinkedHashMap<String, String>();
-    static
-    {
-        APP_LABEL.put("submitted", "已提交");
-        APP_LABEL.put("review_passed", "审核通过");
-        APP_LABEL.put("interview_booked", "待面试");
-        APP_LABEL.put("interview_done", "面试完成");
-        APP_LABEL.put("user_confirmed", "待商家确认");
-        APP_LABEL.put("store_confirmed", "已确认");
-        APP_LABEL.put("contract_signed", "已确认");
-        APP_LABEL.put("onboarded", "已入职");
-        APP_LABEL.put("completed", "已完成");
-    }
-
     @Autowired
     private KgJdbc db;
 
@@ -95,8 +81,8 @@ public class KgTripService
     List<Map<String, Object>> items(Long me)
     {
         List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
-        for (Map<String, Object> a : db.list("select a.app_id, a.status, a.arrival_date, a.stay_days, a.store_id, j.job_id, j.job_type, j.title, j.city, j.address, "
-                + "j.shift_desc, j.daily_hours, s.store_name from kg_application a join kg_job j on j.job_id = a.job_id left join kg_store s on s.store_id = a.store_id "
+        for (Map<String, Object> a : db.list("select a.app_id, a.status, coalesce(a.offboard_time,a.volunteer_done_time) work_end_time, ar.app_id arrival_record_id, ar.arrive_date reported_arrival, a.arrival_date, a.stay_days, a.store_id, j.job_id, j.job_type, j.title, j.city, j.address, "
+                + "j.shift_desc, j.daily_hours, s.store_name from kg_application a join kg_job j on j.job_id = a.job_id left join kg_app_arrival ar on ar.app_id=a.app_id left join kg_store s on s.store_id = a.store_id "
                 + "where a.app_user_id = :u and a.del_flag = '0' and a.status not in ('withdrawn','review_rejected','terminated') and j.job_type <> 'online' "
                 + "and a.arrival_date is not null", p("u", me)))
         {
@@ -109,13 +95,14 @@ public class KgTripService
             m.put("kind", jt);
             m.put("tag", "volunteer".equals(jt) ? "换工" : ("parttime".equals(jt) ? "兼职" : "全职"));
             m.put("tone", "ochre");
-            m.put("title", ("volunteer".equals(jt) ? "换宿换工 · " : "") + a.get("title"));
+            m.put("title", ("volunteer".equals(jt) ? "换工 · " : "") + a.get("title"));
             m.put("city", a.get("city"));
             m.put("from", f);
             m.put("to", f.plusDays(days - 1));
             m.put("date", md(f) + "—" + md(f.plusDays(days - 1)) + "（" + days + "天）");
             String st = str(a.get("status"));
-            m.put("status", APP_LABEL.getOrDefault(st, st));
+            m.put("status", ApplicationTripStage.label(st, a.get("workEndTime") != null,
+                    ApplicationTripStage.arrivalStep(a.get("arrivalRecordId") != null, a.get("reportedArrival"), a.get("arrivalDate"))));
             m.put("stone", Arrays.asList("store_confirmed", "contract_signed", "onboarded", "completed").contains(st) ? "green" : "ochre");
             m.put("storeId", a.get("storeId"));
             m.put("storeName", a.get("storeName"));

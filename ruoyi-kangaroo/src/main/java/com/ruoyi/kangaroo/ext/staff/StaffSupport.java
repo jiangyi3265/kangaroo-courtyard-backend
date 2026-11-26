@@ -58,6 +58,7 @@ public class StaffSupport
         public String role;
         /** 城市负责人顶某个二级角色时（KgMerchantRequestService.pick）：role 记他顶的角色，业务按它走；操作日志记这里的真实角色 */
         public String actingFrom;
+        public boolean sharedRecruitment;
 
         /** 这次是城市负责人顶上（不是这个角色本人）：不用补授权，也不看「这家店另有角色」 */
         public boolean cityLeadActing()
@@ -99,6 +100,7 @@ public class StaffSupport
         c.me = me;
         c.storeId = hit.getStoreId();
         c.storeName = hit.getStoreName();
+        c.sharedRecruitment = Boolean.TRUE.equals(hit.getSharedRecruitment());
         c.role = StaffRole.exists(hit.getRoleCode()) ? hit.getRoleCode() : StaffRole.STAFF;
         return c;
     }
@@ -116,6 +118,9 @@ public class StaffSupport
     /** 按权限矩阵把关；拒绝时记一条失败的操作日志（控制器里调用，保证不随业务事务回滚） */
     public void need(Ctx c, String item, String action, String opAction, String opLabel)
     {
+        if (c.sharedRecruitment && !java.util.Arrays.asList("jobs","intake","insurance","dispatch","dashboard").contains(item)) {
+            throw new ServiceException("该门店授予的是跨店招聘协作权限", HttpStatus.FORBIDDEN);
+        }
         if (!StaffPerms.allows(c.role, item, action))
         {
             op(c, opAction, opLabel, categoryOf(action), null, false, "无" + StaffPerms.ACTIONS.get(action) + "权限");
@@ -169,6 +174,11 @@ public class StaffSupport
      * 能管这家店的城市负责人（活动退款待审批、退款异常发给他们）：切换后按城市算（CityLeadScope），切换前只有在这家店有授权的。
      * 账号或门店停用的不算：名单非空就不走「请联系平台后台」的兜底，发给停用账号等于没人知道，用户的钱一直挂着。
      */
+    public List<Long> coveredCityLeads(Long storeId)
+    {
+        return !RolePhase.isNew() || cityLeads == null ? java.util.Collections.emptyList() : cityLeads.leadsOf(storeId);
+    }
+
     public List<Long> cityLeadsOfStore(Long storeId)
     {
         if (RolePhase.isNew() && cityLeads != null)
@@ -191,6 +201,7 @@ public class StaffSupport
      */
     public boolean autoManager(Ctx c)
     {
+        if (c.sharedRecruitment) return true;
         if (!StaffRole.MANAGER.equals(c.role))
         {
             return false;
@@ -469,13 +480,33 @@ public class StaffSupport
      * 只发给这家店在职的小院主理人（keeper），不是 notifyStore 那样的全店群发。exceptUserId 不发（小院主理人自己写的评论，已经按本人通知过）。
      * 用在内容已经过平台审核、只该让小院主理人知道的通知上（小院评论，2026-10-31）。
      */
+    public boolean hasOtherKeeper(Long storeId, Long submitter, String editor) {
+        return !reviewKeepers(storeId,submitter,editor).isEmpty();
+    }
+
+    public java.util.Set<Long> reviewKeepers(Long storeId, Long submitter, String editor) {
+        List<Map<String,Object>> rows = db.list("select g.app_user_id from kg_staff_grant g join kg_app_user u on u.user_id=g.app_user_id where g.store_id=:s and g.role_code='keeper' and g.status='0' and g.del_flag='0' and u.status='0' and u.del_flag='0'",KgJdbc.p("s",storeId));
+        java.util.Set<Long> ids = new java.util.HashSet<>();
+        for (Map<String,Object> row : rows) ids.add(KgJdbc.asLong(row.get("appUserId")));
+        if (cityGrants != null) ids.addAll(cityGrants.holderIds(storeId,java.util.Collections.singletonList(StaffRole.KEEPER)));
+        ids.remove(submitter);
+        ids.removeIf(uid -> uid == null || ("staff:"+uid).equals(editor));
+        return ids;
+    }
+
+    /** 用于别名为 g 的门店授权查询。旧阶段沿用原收件范围。 */
+    public static String activeGrantAccountSql() {
+        return RolePhase.isNew() ? " and exists(select 1 from kg_app_user u where u.user_id=g.app_user_id and u.status='0' and u.del_flag='0') " : "";
+    }
+
     public int notifyKeepers(Long storeId, Long exceptUserId, String category, String title, String content, String bizType, Long bizId,
             String route)
     {
         int n = 0;
         java.util.Set<Long> sent = new java.util.HashSet<Long>();
         List<Map<String, Object>> keepers = db.list("select distinct g.app_user_id from kg_staff_grant g join kg_store s on s.store_id = g.store_id "
-                + "where g.store_id = :s and g.role_code = :r and g.status = '0' and g.del_flag = '0' and s.status = '0' and s.del_flag = '0'",
+                + "where g.store_id = :s and g.role_code = :r and g.status = '0' and g.del_flag = '0' and s.status = '0' and s.del_flag = '0'"
+                + activeGrantAccountSql(),
                 KgJdbc.p("s", storeId, "r", StaffRole.KEEPER));
         // 本城按城市授权的小院主理人也是这家店的小院主理人
         if (cityGrants != null)

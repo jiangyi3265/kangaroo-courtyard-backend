@@ -6,6 +6,7 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.stereotype.Service;
 import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.kangaroo.ext.KgJdbc;
+import com.ruoyi.kangaroo.ext.AgreementText;
 import static com.ruoyi.kangaroo.ext.KgJdbc.p;
 
 /** Published legal text and its content version, shared by reading and consent. */
@@ -20,9 +21,7 @@ public class KgLegalDocuments {
         Map<String,Object> row=db.one("select notice_id,notice_content,coalesce(update_time,create_time) t from sys_notice where notice_title in (:titles) and status='0' order by notice_id desc limit 1",p("titles",titles));
         Object raw=row==null?null:row.get("noticeContent");
         String html=raw instanceof byte[]?new String((byte[])raw,StandardCharsets.UTF_8):raw==null?"":String.valueOf(raw);
-        String plain=html.replaceAll("(?is)<(script|style)[^>]*>.*?</\\1>","").replaceAll("<[^>]*>","")
-            .replaceAll("(?i)&nbsp;|&#160;|&#x0*a0;","").replaceAll("[\\s\\u00a0\\u200b\\u3000]","");
-        boolean configured=plain.length()>=80;
+        boolean configured=AgreementText.hasMinimumText(html,80);
         String stamp=row==null||row.get("t")==null?"":String.valueOf(row.get("t"));
         return p("key",key,"title",title,"configured",configured,"html",configured?html:"",
             "version",configured?DigestUtils.sha256Hex(key+"\n"+html).substring(0,16):"",

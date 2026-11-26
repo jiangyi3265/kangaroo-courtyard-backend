@@ -40,11 +40,50 @@ public class CityLeadScope
     @Autowired(required = false)
     private CityGrantScope cityGrants;
 
+    private static final String CACHE_KEY=CityLeadScope.class.getName()+".scope";
+    private static final ThreadLocal<Lookup> JOB=new ThreadLocal<>();
+    private static final class Lookup {
+        final Map<Long,Map<Long,Map<String,Object>>> stores=new HashMap<>();
+        final Map<Long,List<Long>> leads=new HashMap<>();
+        List<Map<String,Object>> activeStores;
+        List<Map<String,Object>> activeLeads;
+    }
+
+    public static void withJobScope(Runnable work) {
+        if (JOB.get()!=null) { work.run(); return; }
+        JOB.set(new Lookup());
+        try { work.run(); } finally { JOB.remove(); }
+    }
+
+    private Lookup lookup() {
+        if (com.ruoyi.kangaroo.security.admin.AdminCityContext.limited()) return null;
+        org.springframework.web.context.request.RequestAttributes request=
+                org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        if (request==null) return JOB.get();
+        Lookup cache=(Lookup)request.getAttribute(CACHE_KEY,0);
+        if (cache==null) { cache=new Lookup(); request.setAttribute(CACHE_KEY,cache,0); }
+        return cache;
+    }
+
     public String town(Object raw)
     {
         String t = cities.jobCity(raw == null ? "" : String.valueOf(raw).trim());
         t = t == null ? "" : t.trim();
         return t.isEmpty() || "全国".equals(t) || "不限".equals(t) ? "" : t;
+    }
+
+    /** 当前城市负责人身份覆盖的门店；同账号的其他城市独立计算。 */
+    public List<Long> selectedStores(Long uid, StaffGrantView selected)
+    {
+        List<Long> ids = new ArrayList<>();
+        Map<Long,Map<String,Object>> accessible = stores(uid);
+        Long anchor = selected.getStoreId();
+        if (anchor != null && !accessible.containsKey(anchor)) return ids;
+        String city = town(anchor == null ? selected.getCity() : accessible.get(anchor).get("city"));
+        for (Map.Entry<Long,Map<String,Object>> store : accessible.entrySet())
+            if (store.getKey().equals(anchor) || (!city.isEmpty() && city.equals(town(store.getValue().get("city")))))
+                ids.add(store.getKey());
+        return ids;
     }
 
     private List<Map<String, Object>> leadRows(Long uid)
@@ -57,11 +96,16 @@ public class CityLeadScope
     /** 这个账号能以城市负责人身份操作的门店（storeId → 门店行：store_id, store_name, city, cover, address）。有授权的排前面，切换前或不是城市负责人时为空 */
     public Map<Long, Map<String, Object>> stores(Long uid)
     {
-        Map<Long, Map<String, Object>> out = new LinkedHashMap<Long, Map<String, Object>>();
-        if (uid == null || !RolePhase.isNew())
-        {
-            return out;
-        }
+        return new LinkedHashMap<>(storeSnapshot(uid));
+    }
+    private Map<Long,Map<String,Object>> storeSnapshot(Long uid) {
+        if (uid==null || !RolePhase.isNew()) return java.util.Collections.emptyMap();
+        Lookup cache=lookup();
+        if(cache==null) return loadStores(uid,null);
+        return cache.stores.computeIfAbsent(uid,k->loadStores(k,cache));
+    }
+    private Map<Long,Map<String,Object>> loadStores(Long uid,Lookup cache) {
+        Map<Long,Map<String,Object>> out=new LinkedHashMap<>();
         List<Map<String, Object>> leads = leadRows(uid);
         if (leads.isEmpty())
         {
@@ -81,7 +125,12 @@ public class CityLeadScope
         }
         Map<Long, Map<String, Object>> rows = new HashMap<Long, Map<String, Object>>();
         List<Long> sameCity = new ArrayList<Long>();
-        for (Map<String, Object> s : db.list("select store_id, store_name, city, cover, address from kg_store where status = '0' and del_flag = '0' order by store_id", KgJdbc.p()))
+        List<Map<String,Object>> activeStores=cache==null ? null : cache.activeStores;
+        if(activeStores==null) {
+            activeStores=db.list("select store_id, store_name, city, cover, address from kg_store where status = '0' and del_flag = '0' order by store_id", KgJdbc.p());
+            if(cache!=null) cache.activeStores=activeStores;
+        }
+        for (Map<String, Object> s : activeStores)
         {
             Long id = KgJdbc.asLong(s.get("storeId"));
             rows.put(id, s);
@@ -133,21 +182,33 @@ public class CityLeadScope
 
     public boolean covers(Long uid, Long storeId)
     {
-        return storeId != null && stores(uid).containsKey(storeId);
+        return storeId != null && storeSnapshot(uid).containsKey(storeId);
+    }
+
+    /** A write waiting on a business lock must check the current grant rather than its request snapshot. */
+    public boolean coversNow(Long uid, Long storeId)
+    {
+        return uid != null && storeId != null && RolePhase.isNew() && loadStores(uid,null).containsKey(storeId);
     }
 
     /** 能管这家店的城市负责人（账号正常）。活动退款待审批、退款异常发给他们；门店没设城市时只有在这家店有授权的 */
     public List<Long> leadsOf(Long storeId)
     {
-        List<Long> out = new ArrayList<Long>();
-        if (storeId == null || !RolePhase.isNew())
-        {
-            return out;
-        }
-        for (Map<String, Object> g : db.list("select distinct g.app_user_id from kg_staff_grant g left join kg_store s on s.store_id = g.store_id left join kg_city c on c.city_id=g.city_id join kg_app_user u on u.user_id = g.app_user_id "
+        if (storeId==null || !RolePhase.isNew()) return new ArrayList<>();
+        Lookup cache=lookup();
+        if(cache==null)return loadLeads(storeId,null);
+        return new ArrayList<>(cache.leads.computeIfAbsent(storeId,k->loadLeads(k,cache)));
+    }
+    private List<Long> loadLeads(Long storeId,Lookup cache) {
+        List<Long> out=new ArrayList<>();
+        List<Map<String,Object>> activeLeads=cache==null ? null : cache.activeLeads;
+        if(activeLeads==null) {
+            activeLeads=db.list("select distinct g.app_user_id from kg_staff_grant g left join kg_store s on s.store_id = g.store_id left join kg_city c on c.city_id=g.city_id join kg_app_user u on u.user_id = g.app_user_id "
                 + "where g.role_code = 'city_lead' and g.status = '0' and g.del_flag = '0' and ((g.city_id is null and s.status = '0' and s.del_flag = '0') or (g.store_id is null and c.status='0')) and u.status = '0' and u.del_flag = '0' order by g.app_user_id",
-                KgJdbc.p()))
-        {
+                KgJdbc.p());
+            if(cache!=null)cache.activeLeads=activeLeads;
+        }
+        for (Map<String,Object> g : activeLeads) {
             Long uid = KgJdbc.asLong(g.get("appUserId"));
             if (uid != null && covers(uid, storeId))
             {

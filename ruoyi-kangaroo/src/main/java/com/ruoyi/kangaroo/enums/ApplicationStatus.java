@@ -88,7 +88,7 @@ public final class ApplicationStatus
     static
     {
         Map<String, Set<String>> t = new HashMap<String, Set<String>>();
-        t.put(SUBMITTED, setOf(REVIEW_PASSED, REVIEW_REJECTED, WITHDRAWN));
+        t.put(SUBMITTED, setOf(REVIEW_PASSED, REVIEW_REJECTED, WITHDRAWN, TERMINATED));
         // 审核通过后用户迟迟不约面试时，门店需要一个出口（否则这条报名永远挂在待约面试里）
         t.put(REVIEW_PASSED, setOf(INTERVIEW_BOOKED, WITHDRAWN, TERMINATED));
         t.put(INTERVIEW_BOOKED, setOf(INTERVIEW_DONE, WITHDRAWN, TERMINATED));
@@ -105,8 +105,9 @@ public final class ApplicationStatus
         Map<String, Set<String>> a = new HashMap<String, Set<String>>();
         a.put(key(SUBMITTED, REVIEW_PASSED), setOf(OperatorType.STAFF, OperatorType.ADMIN));
         a.put(key(SUBMITTED, REVIEW_REJECTED), setOf(OperatorType.STAFF, OperatorType.ADMIN));
+        a.put(key(SUBMITTED, TERMINATED), setOf(OperatorType.SYSTEM));
         a.put(key(SUBMITTED, WITHDRAWN), setOf(OperatorType.USER));
-        a.put(key(REVIEW_PASSED, INTERVIEW_BOOKED), setOf(OperatorType.USER));
+        a.put(key(REVIEW_PASSED, INTERVIEW_BOOKED), setOf(OperatorType.USER, OperatorType.STAFF));
         a.put(key(REVIEW_PASSED, WITHDRAWN), setOf(OperatorType.USER));
         a.put(key(REVIEW_PASSED, TERMINATED), setOf(OperatorType.STAFF, OperatorType.ADMIN, OperatorType.SYSTEM));
         a.put(key(INTERVIEW_BOOKED, INTERVIEW_DONE), setOf(OperatorType.USER, OperatorType.STAFF, OperatorType.SYSTEM));
@@ -117,9 +118,9 @@ public final class ApplicationStatus
         a.put(key(USER_CONFIRMED, STORE_CONFIRMED), setOf(OperatorType.STAFF, OperatorType.ADMIN));
         a.put(key(USER_CONFIRMED, TERMINATED), setOf(OperatorType.STAFF, OperatorType.ADMIN, OperatorType.SYSTEM));
         a.put(key(STORE_CONFIRMED, CONTRACT_SIGNED), setOf(OperatorType.USER));
-        a.put(key(STORE_CONFIRMED, TERMINATED), setOf(OperatorType.STAFF, OperatorType.ADMIN));
+        a.put(key(STORE_CONFIRMED, TERMINATED), setOf(OperatorType.STAFF, OperatorType.ADMIN, OperatorType.SYSTEM));
         a.put(key(CONTRACT_SIGNED, ONBOARDED), setOf(OperatorType.STAFF, OperatorType.ADMIN));
-        a.put(key(CONTRACT_SIGNED, TERMINATED), setOf(OperatorType.STAFF, OperatorType.ADMIN));
+        a.put(key(CONTRACT_SIGNED, TERMINATED), setOf(OperatorType.STAFF, OperatorType.ADMIN, OperatorType.SYSTEM));
         ACTORS = Collections.unmodifiableMap(a);
 
         Map<String, String> l = new HashMap<String, String>();

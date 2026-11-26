@@ -6,6 +6,8 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,6 +47,24 @@ class KgStaffTeamNoticeTest
         c.storeId = 2919L;
         c.storeName = "测试门店";
         c.role = "manager";
+    }
+
+    @Test
+    void switcherShowsCooperationInBothTheListAndSelectedStoreDetails()
+    {
+        StaffGrantView grant = c.me.getStaffGrants().get(0);
+        grant.setStoreId(c.storeId);
+        grant.setRoleCode(c.role);
+        Map<String, Object> store = new HashMap<String, Object>();
+        store.put("opType", "franchise");
+        when(db.one(contains("from kg_store"), anyMap())).thenReturn(store);
+
+        Map<String, Object> result = team.stores(c, c.storeId);
+        Map<?, ?> row = (Map<?, ?>) ((List<?>) result.get("stores")).get(0);
+        assertEquals("合作", row.get("type"));
+        assertEquals("franchise", row.get("opType"));
+        String[] detail = (String[]) ((List<?>) result.get("info")).get(0);
+        assertArrayEquals(new String[] { "运营类型", "合作" }, detail);
     }
 
     @Test

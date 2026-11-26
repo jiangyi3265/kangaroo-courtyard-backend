@@ -101,8 +101,8 @@ class KgPostFollowProfileTest {
     // ---------------------------------------------------------------- 个人主页
 
     void user(String status) {
-        when(db.one(startsWith("select user_id, nickname, avatar, phone_verified_time, status, del_flag, intro, city from kg_app_user"), anyMap()))
-                .thenReturn(status == null ? null : p("userId", 9L, "nickname", "阿川", "avatar", "/profile/a.jpg", "phoneVerifiedTime", new java.util.Date(), "status", status, "delFlag", "0"));
+        when(db.one(startsWith("select user_id, nickname, avatar, phone_verified_time, status, del_flag, intro, city, honorary_title from kg_app_user"), anyMap()))
+                .thenReturn(status == null ? null : p("userId", 9L, "nickname", "阿川", "honoraryTitle", "城市鼠", "avatar", "/profile/a.jpg", "phoneVerifiedTime", new java.util.Date(), "status", status, "delFlag", "0"));
     }
 
     @Test void profileShowsRelationAndPublicPosts() {
@@ -112,6 +112,7 @@ class KgPostFollowProfileTest {
         when(db.list(startsWith("select p.* from kg_post p where p.app_user_id = :u"), anyMap()))
                 .thenReturn(Arrays.asList(p("postId", 5L, "kind", "daily", "appUserId", 9L, "city", "大理", "title", "洱海", "status", "online")));
         Map<String, Object> m = service.userProfile(9L, 7L, 1);
+        assertEquals("城市鼠", m.get("honoraryTitle"));
         assertEquals("阿川", m.get("name"));
         assertEquals(Boolean.TRUE, m.get("phoneVerified"));
         assertEquals(Boolean.TRUE, m.get("mutual"));

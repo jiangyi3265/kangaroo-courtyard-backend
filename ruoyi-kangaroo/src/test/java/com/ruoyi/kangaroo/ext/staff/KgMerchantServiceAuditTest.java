@@ -58,6 +58,9 @@ class KgMerchantServiceAuditTest
         ReflectionTestUtils.setField(service, "support", support);
         ReflectionTestUtils.setField(service, "cities", cities);
         ReflectionTestUtils.setField(service, "activities", activities);
+        com.ruoyi.kangaroo.ext.community.KgCommunityGuard guard=mock(com.ruoyi.kangaroo.ext.community.KgCommunityGuard.class);
+        when(guard.check(any())).thenReturn("pass");
+        ReflectionTestUtils.setField(service,"guard",guard);
         when(cities.jobCity(anyString())).thenAnswer(i -> {
             String n = i.getArgument(0);
             return n.endsWith("市") ? n.substring(0, n.length() - 1) : n;
@@ -234,6 +237,17 @@ class KgMerchantServiceAuditTest
         verify(support).op(any(), eq("service_activity_audit"), eq("通过商家活动"), anyString(), eq("手作课"), eq(true), isNull());
     }
 
+    @Test void platformReviewAllowsOnlyRejection() {
+        onActivity("merchant", MERCHANT_STORE, MERCHANT, "大理市", "pending");
+        com.ruoyi.kangaroo.ext.community.KgCommunityGuard guard=mock(com.ruoyi.kangaroo.ext.community.KgCommunityGuard.class);
+        when(guard.check(any())).thenReturn("review");
+        ReflectionTestUtils.setField(service,"guard",guard);
+        onPending(pending(7,"大理"));
+        assertEquals(true,rows(service.serviceActivities(asService(),null,1,10)).get(0).get("needsPlatform"));
+        assertEquals(409,code(()->service.serviceActivityAudit(asService(),7L,true,null)));
+        assertEquals("rejected",service.serviceActivityAudit(asService(),7L,false,"请修改").get("status"));
+    }
+
     @Test
     void rejectNeedsAReasonAndSendsItTrimmed()
     {
@@ -311,9 +325,9 @@ class KgMerchantServiceAuditTest
         onServicePeople();
         onGrantRow(OTHER_SERVICE, p("status", "1", "delFlag", "0", "roleCode", StaffRole.MERCHANT_SERVICE, "alsoService", "0"));
         service.activityPending(7L, MERCHANT_STORE, "喜洲小院", "手作课", "大理市", MERCHANT);
-        // merchant_request：只有商家服务人角色的账号，消息中心只放行这一类（KgMessageMapper）
-        verify(support).notifyStaff(eq(SERVICE), anyString(), eq("有商家活动待审核"), contains("手作课"), eq("merchant_request"), eq(7L), eq("/pages/staff/service-activities?storeId=" + DALI_STORE + "&id=7"));
-        verify(support).notifyStaff(eq(LUNA), anyString(), anyString(), anyString(), eq("merchant_request"), eq(7L), eq("/pages/staff/service-activities?storeId=11&id=7"));
+        // 业务编号是活动号，收件箱按活动门店复核当前办理范围。
+        verify(support).notifyStaff(eq(SERVICE), anyString(), eq("有商家活动待审核"), contains("手作课"), eq("activity"), eq(7L), eq("/pages/staff/service-activities?storeId=" + DALI_STORE + "&id=7"));
+        verify(support).notifyStaff(eq(LUNA), anyString(), anyString(), anyString(), eq("activity"), eq(7L), eq("/pages/staff/service-activities?storeId=11&id=7"));
         verify(support, never()).notifyStaff(eq(MERCHANT), anyString(), anyString(), anyString(), anyString(), anyLong(), anyString());
         verify(support, never()).notifyStaff(eq(OTHER_SERVICE), anyString(), anyString(), anyString(), anyString(), anyLong(), anyString());
         verify(support, never()).notifyStaff(eq(LIJIANG_SERVICE), anyString(), anyString(), anyString(), anyString(), anyLong(), anyString());
