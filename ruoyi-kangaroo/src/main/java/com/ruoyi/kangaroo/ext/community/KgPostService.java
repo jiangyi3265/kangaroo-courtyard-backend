@@ -78,6 +78,8 @@ public class KgPostService implements KgReportHandler
         GENDER_LIMIT_LABEL.put("male", "仅限男生");
     }
 
+    @org.springframework.beans.factory.annotation.Value("${kangaroo.travel-pet.enabled:false}")
+    private boolean petEnabled;
     @Autowired(required=false) private com.ruoyi.kangaroo.ext.user.KgMemberWallet memberWallet;
     @Autowired
     private KgJdbc db;
@@ -862,6 +864,10 @@ public class KgPostService implements KgReportHandler
         m.put("userId", uid);
         m.put("name", str(u.get("nickname")).isEmpty() ? "用户" + uid : u.get("nickname"));
         m.put("honoraryTitle", str(u.get("honoraryTitle")));
+        if(petEnabled && !blocked) {
+            Map<String,Object> pet=db.one("select payload from kg_travel_pet where user_id=:u and nickname<>''",p("u",uid));
+            if(pet!=null) m.put("petTitle",com.alibaba.fastjson2.JSON.parseObject(String.valueOf(pet.get("payload"))).getString("title"));
+        }
         m.put("avatar", str(u.get("avatar")));
         m.put("intro", str(u.get("intro")));
         m.put("city", str(u.get("city")));

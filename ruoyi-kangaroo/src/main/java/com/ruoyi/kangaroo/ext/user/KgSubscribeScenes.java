@@ -16,11 +16,13 @@ public final class KgSubscribeScenes {
         m.put("finance","结算、提现与报销");m.put("member","会员权益与积分");m.put("wish","心愿互助进度");
         m.put("ops_daily","日常工作日报");m.put("ops_weekly","每周工作报告");
         m.put("ops_monthly","月度目标与总结");m.put("work_task","工作任务与待办");
+        m.put("pet_home","旅行袋鼠回家提醒");
         LABELS=Collections.unmodifiableMap(m);
     }
     public static String label(String key) { return LABELS.getOrDefault(key,"业务办理"); }
     public static String of(String category,String type,String title,String route) {
         String b=type==null?"":type,t=title==null?"":title,r=route==null?"":route;
+        if("pet_home".equals(b))return "pet_home";
         if(b.startsWith("insurance"))return "insurance";
         if(b.equals("mediation")||b.equals("mediation_jury"))return b;
         if(Arrays.asList("member_case","member_case_result","merchant_case").contains(b))return "governance_case";
